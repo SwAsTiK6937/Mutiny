@@ -196,28 +196,36 @@ function draw(now) {
   const holder = view.players.find((p) => p.id === c.holderId);
   const bob = holder ? 0 : Math.sin(now / 250) * 4;
   const cx = holder ? holder.x + (BASE * holder.size) / 2 : c.x;
-  const cy = holder ? holder.y - 14 : c.y + bob;
+  const cy = holder ? holder.y - 20 : c.y + bob;
   drawCrown(cx, cy);
 
   ctx.restore();
 
   // Scores (not shaken)
-  ctx.font = "900 24px system-ui";
-  view.players.forEach((p, i) => {
+  // Red always on the left, Blue on the right, so a refresh never swaps them.
+  ctx.font = "900 30px system-ui";
+  ctx.shadowColor = "#000"; ctx.shadowBlur = 6;
+  for (const p of view.players) {
+    const left = p.name === "Red";
     ctx.fillStyle = view.colors[p.id];
-    ctx.textAlign = i === 0 ? "left" : "right";
-    ctx.fillText(`${p.hasCrown ? "♛ " : ""}${p.name}${p.id === myId ? " (you)" : ""}  ${p.score}`, i === 0 ? 40 : W - 40, 34);
-  });
+    ctx.textAlign = left ? "left" : "right";
+    ctx.fillText(`${p.hasCrown ? "\u265B " : ""}${p.name}${p.id === myId ? " (you)" : ""}  ${p.score}`, left ? 40 : W - 40, 40);
+  }
+  ctx.shadowBlur = 0;
   ctx.textAlign = "left";
 }
 
 function drawCrown(x, y) {
+  ctx.save();
+  ctx.translate(x, y); ctx.scale(1.4, 1.4);
   ctx.fillStyle = "#ffd21f";
-  ctx.shadowColor = "#ffd21f"; ctx.shadowBlur = 18;
+  ctx.shadowColor = "#ffd21f"; ctx.shadowBlur = 20;
   ctx.beginPath();
-  ctx.moveTo(x - 14, y + 10); ctx.lineTo(x - 14, y - 6); ctx.lineTo(x - 7, y + 2);
-  ctx.lineTo(x, y - 10); ctx.lineTo(x + 7, y + 2); ctx.lineTo(x + 14, y - 6);
-  ctx.lineTo(x + 14, y + 10); ctx.closePath(); ctx.fill();
+  ctx.moveTo(-14, 10); ctx.lineTo(-14, -6); ctx.lineTo(-7, 2);
+  ctx.lineTo(0, -10); ctx.lineTo(7, 2); ctx.lineTo(14, -6);
+  ctx.lineTo(14, 10); ctx.closePath(); ctx.fill();
   ctx.shadowBlur = 0;
+  ctx.lineWidth = 2; ctx.strokeStyle = "#7a4b00"; ctx.stroke();
+  ctx.restore();
 }
 requestAnimationFrame(draw);
