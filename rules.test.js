@@ -95,3 +95,14 @@ test("translation uses local presets without a key and validates API responses",
   mock.mock.mockImplementation(async () => { throw new Error("timeout"); });
   assert.equal((await translate("wall")).source, "prewritten");
 });
+
+test("summary follows validated fields and absent crown targets do nothing", () => {
+  assert.equal(validateRule({ ...heavy, summary: "free points" }).rule.summary,
+    "Every 1s, the crown holder gets heavier.");
+  const s = game();
+  s.players[0].hasCrown = false;
+  addRule(s, { ...grow, do: { ...grow.do, target: "crownHolder" } });
+  runRules("jump", s.players[0], s);
+  assert.deepEqual(s.players.map(p => p.size), [1, 1]);
+  assert.equal(validateRule({ ...grow, do: { ...grow.do, vx: NaN } }).ok, false);
+});

@@ -5,23 +5,43 @@ const conditions = ["always", "hasCrown", "noCrown"];
 const targets = ["self", "others", "everyone", "crownHolder"];
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 
+function describe(when, condition, action) {
+  const actor = { always: "a player", hasCrown: "the crown holder", noCrown: "a player without the crown" }[condition];
+  const timed = when.type === "every";
+  const start = timed ? "Every " + when.seconds + "s" :
+    "When " + actor + (when.type === "jump" ? " jumps" : " touches a wall");
+  const subject = {
+    self: timed ? (condition === "always" ? "each player" : actor) : "that player",
+    others: timed ? "each other player for each " + actor.replace(/^(a|the) /, "") : "the other player",
+    everyone: timed ? "everyone once per " + actor.replace(/^(a|the) /, "") : "everyone",
+    crownHolder: "the crown holder" + (timed ? " once per " + actor.replace(/^(a|the) /, "") : "")
+  }[action.target];
+  const { type, amount, vx, vy } = action;
+  const change = {
+    gravity: ["gets lighter", "gets heavier"], speed: ["slows down", "speeds up"],
+    jumpPower: ["jumps lower", "jumps higher"], size: ["shrinks", "grows"]
+  };
+  const verb = type === "launch" ? "launches at (" + vx + ", " + vy + ") px/s" :
+    amount === 0 ? "stays unchanged" : change[type][Number(amount > 0)];
+  return start + ", " + subject + " " + verb + ".";
+}
 export const PREWRITTEN = [
   {
-    name: "Heavy Crown", summary: "The crown holder gains 0.2 gravity every second.",
+    name: "Heavy Crown",
     when: { type: "every", seconds: 1 }, if: "hasCrown",
     do: { type: "gravity", target: "self", amount: 0.2 }
   },
   {
-    name: "Wall Rocket", summary: "Touching a wall launches you straight up.",
+    name: "Wall Rocket",
     when: { type: "touchWall" }, if: "always",
     do: { type: "launch", target: "self", vx: 0, vy: -800 }
   },
   {
-    name: "Growth Spurt", summary: "Everyone gains 0.2 size whenever someone jumps.",
+    name: "Growth Spurt",
     when: { type: "jump" }, if: "always",
     do: { type: "size", target: "everyone", amount: 0.2 }
   }
-];
+].map(rule => ({ ...rule, summary: describe(rule.when, rule.if, rule.do) }));
 
 const invalid = error => ({ ok: false, rule: null, error });
 
@@ -33,6 +53,12 @@ export function validateRule(input) {
   if (!actions.includes(effect?.type)) return invalid("Unknown action");
   if (!targets.includes(effect.target)) return invalid("Unknown target");
 
+  const only = (value, keys) => !Array.isArray(value) && Object.keys(value).every(k => keys.includes(k));
+  if (!only(input, ["name", "summary", "when", "if", "do"]) ||
+      !only(when, when.type === "every" ? ["type", "seconds"] : ["type"]) ||
+      !only(effect, effect.type === "launch" ? ["type", "target", "vx", "vy"] : ["type", "target", "amount"])) {
+    return invalid("Unexpected rule field");
+  }
   const trigger = { type: when.type };
   if (when.type === "every") {
     if (!Number.isFinite(when.seconds)) return invalid("Expected finite seconds");
@@ -49,7 +75,7 @@ export function validateRule(input) {
     const [min, max] = limits[effect.type];
     action.amount = clamp(effect.amount, min - max, max - min);
   }
-  return { ok: true, rule: { name, summary, when: trigger, if: condition, do: action }, error: null };
+  return { ok: true, rule: { name, summary: describe(trigger, condition, action), when: trigger, if: condition, do: action }, error: null };
 }
 
 export function addRule(state, rule) {
