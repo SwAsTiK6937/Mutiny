@@ -4,6 +4,9 @@ const statusEl = document.getElementById("status");
 const $ = (id) => document.getElementById(id);
 const form = $("ruleForm"), ruleText = $("ruleText");
 let bannerTimer = null;
+const buffer = [];          // recent snapshots, for smoothing between server updates
+const DELAY = 100;          // render this many ms in the past so there are always two snapshots to blend
+let shakeStart = -1e9;
 
 let myId = null, world = null, snap = null;
 
@@ -16,6 +19,9 @@ ws.onmessage = (e) => {
     statusEl.textContent = myId ? "" : "Match full: spectating";
   } else if (msg.type === "state") {
     snap = msg;
+    msg.t = performance.now();
+    buffer.push(msg);
+    if (buffer.length > 10) buffer.shift();
     updateHud();
   } else if (msg.type === "writing") {
     $("writing").textContent = `${msg.by} is writing a rule...`;
@@ -23,6 +29,7 @@ ws.onmessage = (e) => {
   } else if (msg.type === "rule") {
     $("writing").hidden = true;
     showBanner(msg.name, msg.summary, msg.source === "prewritten");
+    shakeStart = performance.now();
   } else if (msg.type === "ruleFailed") {
     $("writing").hidden = true;
     showBanner("Rule failed", msg.error, false);
@@ -39,6 +46,7 @@ function updateHud() {
     lastRulesKey = key;
     $("rulesList").innerHTML = snap.state.rules.map((r) => `<li>${esc(r.name)}</li>`).join("") || "<li>None yet</li>";
   }
+  if (isHost) ruleText.placeholder = "Host: type a rule and press Enter";
   const canWrite = myId !== null && snap.writers.includes(myId);
   if (canWrite && form.hidden) form.hidden = false;
   if (!canWrite && !form.hidden) { form.hidden = true; ruleText.blur(); }
@@ -86,45 +94,104 @@ addEventListener("keyup", (e) => onKey(e, false));
 addEventListener("blur", () => { keys.left = keys.right = keys.jump = false; sendInput(); });
 
 // ---- Draw ----
-function draw() {
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// Blend the two snapshots either side of (now - DELAY). Big jumps (teleports) snap instead of sliding.
+function interpolated(now) {
+  const rt = now - DELAY;
+  let a = buffer[0], b = buffer[buffer.length - 1];
+  for (let i = 0; i < buffer.length - 1; i++) {
+    if (buffer[i].t <= rt && buffer[i + 1].t >= rt) { a = buffer[i]; b = buffer[i + 1]; break; }
+  }
+  const t = b.t === a.t ? 1 : Math.max(0, Math.min(1, (rt - a.t) / (b.t - a.t)));
+  const players = b.state.players.map((pb) => {
+    const pa = a.state.players.find((p) => p.id === pb.id);
+    if (!pa || Math.hypot(pb.x - pa.x, pb.y - pa.y) > 200) return pb;
+    return { ...pb, x: lerp(pa.x, pb.x, t), y: lerp(pa.y, pb.y, t), size: lerp(pa.size, pb.size, t) };
+  });
+  return { players, crown: b.crown, colors: b.colors };
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+}
+
+function draw(now) {
   requestAnimationFrame(draw);
-  ctx.fillStyle = "#0d0b1a";
-  ctx.fillRect(0, 0, 960, 540);
-  if (!world || !snap) return;
+  if (!world || !buffer.length) { ctx.fillStyle = "#0d0b1a"; ctx.fillRect(0, 0, 960, 540); return; }
   const { W, H, WALL, FLOOR, PLATFORMS, BASE } = world;
+  const view = interpolated(now);
 
-  ctx.fillStyle = "#3a2f6b";
-  ctx.fillRect(0, 0, WALL, H);
-  ctx.fillRect(W - WALL, 0, WALL, H);
-  ctx.fillRect(0, FLOOR, W, H - FLOOR);
-  for (const p of PLATFORMS) ctx.fillRect(p.x, p.y, p.w, p.h);
+  ctx.save();
+  const shake = Math.max(0, 1 - (now - shakeStart) / 400);
+  if (shake > 0) ctx.translate((Math.random() - 0.5) * 16 * shake, (Math.random() - 0.5) * 16 * shake);
 
-  for (const p of snap.state.players) {
-    const s = BASE * p.size;
-    ctx.fillStyle = snap.colors[p.id] || "#fff";
-    ctx.fillRect(p.x, p.y, s, s);
+  // Background
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, "#1a0b3d"); bg.addColorStop(1, "#3b0d4f");
+  ctx.fillStyle = bg;
+  ctx.fillRect(-20, -20, W + 40, H + 40);
+
+  // Walls, floor, platforms
+  ctx.fillStyle = "#12082a";
+  ctx.fillRect(-20, -20, WALL + 20, H + 40);
+  ctx.fillRect(W - WALL, -20, WALL + 20, H + 40);
+  ctx.fillRect(-20, FLOOR, W + 40, H - FLOOR + 20);
+  ctx.fillStyle = "#ff2bd6";
+  ctx.shadowColor = "#ff2bd6"; ctx.shadowBlur = 14;
+  ctx.fillRect(WALL, FLOOR, W - 2 * WALL, 3);
+  ctx.fillRect(WALL - 3, 0, 3, FLOOR); ctx.fillRect(W - WALL, 0, 3, FLOOR);
+  ctx.fillStyle = "#7cf6ff"; ctx.shadowColor = "#7cf6ff";
+  for (const p of PLATFORMS) { roundRect(p.x, p.y, p.w, p.h, 6); ctx.fill(); }
+  ctx.shadowBlur = 0;
+
+  // Players
+  for (const p of view.players) {
+    const s = BASE * p.size, col = view.colors[p.id] || "#fff";
+    ctx.shadowColor = col; ctx.shadowBlur = p.hasCrown ? 28 : 12;
+    ctx.fillStyle = col;
+    roundRect(p.x, p.y, s, s, 7 * p.size); ctx.fill();
+    ctx.shadowBlur = 0;
+    // eyes look the way you're moving
+    const look = Math.max(-1, Math.min(1, p.vx / 200)) * 3 * p.size;
+    ctx.fillStyle = "#fff";
+    for (const ex of [0.32, 0.68]) { ctx.beginPath(); ctx.arc(p.x + s * ex + look, p.y + s * 0.4, s * 0.12, 0, 7); ctx.fill(); }
+    ctx.fillStyle = "#111";
+    for (const ex of [0.32, 0.68]) { ctx.beginPath(); ctx.arc(p.x + s * ex + look * 1.5, p.y + s * 0.4, s * 0.06, 0, 7); ctx.fill(); }
+    if (p.id === myId) {
+      ctx.fillStyle = "#fff"; ctx.font = "bold 12px system-ui"; ctx.textAlign = "center";
+      ctx.fillText("YOU", p.x + s / 2, p.y + s + 14 > FLOOR ? p.y - (p.hasCrown ? 30 : 8) : p.y + s + 14);
+    }
   }
 
-  const c = snap.crown;
-  const holder = snap.state.players.find((p) => p.id === c.holderId);
+  // Crown
+  const c = view.crown;
+  const holder = view.players.find((p) => p.id === c.holderId);
+  const bob = holder ? 0 : Math.sin(now / 250) * 4;
   const cx = holder ? holder.x + (BASE * holder.size) / 2 : c.x;
-  const cy = holder ? holder.y - 14 : c.y;
+  const cy = holder ? holder.y - 14 : c.y + bob;
   drawCrown(cx, cy);
 
-  ctx.font = "bold 20px system-ui";
-  snap.state.players.forEach((p, i) => {
-    ctx.fillStyle = snap.colors[p.id];
+  ctx.restore();
+
+  // Scores (not shaken)
+  ctx.font = "900 24px system-ui";
+  view.players.forEach((p, i) => {
+    ctx.fillStyle = view.colors[p.id];
     ctx.textAlign = i === 0 ? "left" : "right";
-    ctx.fillText(`${p.name}${p.id === myId ? " (you)" : ""}: ${p.score}`, i === 0 ? 30 : W - 30, 30);
+    ctx.fillText(`${p.hasCrown ? "♛ " : ""}${p.name}${p.id === myId ? " (you)" : ""}  ${p.score}`, i === 0 ? 40 : W - 40, 34);
   });
   ctx.textAlign = "left";
 }
 
 function drawCrown(x, y) {
   ctx.fillStyle = "#ffd21f";
+  ctx.shadowColor = "#ffd21f"; ctx.shadowBlur = 18;
   ctx.beginPath();
   ctx.moveTo(x - 14, y + 10); ctx.lineTo(x - 14, y - 6); ctx.lineTo(x - 7, y + 2);
   ctx.lineTo(x, y - 10); ctx.lineTo(x + 7, y + 2); ctx.lineTo(x + 14, y - 6);
   ctx.lineTo(x + 14, y + 10); ctx.closePath(); ctx.fill();
+  ctx.shadowBlur = 0;
 }
-draw();
+requestAnimationFrame(draw);
