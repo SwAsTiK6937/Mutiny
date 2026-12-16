@@ -233,3 +233,30 @@ test("HTTP errors, malformed output and a six-second abort fall back", async t =
   await check();
   assert.ok(aborted);
 });
+
+test("five offline demo phrases change the intended players in 20 fresh games each", async t => {
+  const original = process.env.ANTHROPIC_API_KEY;
+  delete process.env.ANTHROPIC_API_KEY;
+  t.after(() => {
+    if (original !== undefined) process.env.ANTHROPIC_API_KEY = original;
+  });
+  const demos = [
+    ["whoever has the crown gets heavier every second", "tick", "gravity", [1.2, 1]],
+    ["touching a wall launches you", "touchWall", "vy", [-800, 0]],
+    ["everyone gets bigger when someone jumps", "jump", "size", [1.2, 1.2]],
+    ["make the loser faster", "tick", "speed", [1, 1.2]],
+    ["every jump makes you tiny", "jump", "size", [.5, 1]]
+  ];
+  for (const [text, event, key, expected] of demos) {
+    for (let i = 0; i < 20; i++) {
+      const s = game();
+      const result = await translate(text);
+      assert.ok(addRule(s, result.rule).ok);
+      for (s.tick = 1; s.tick <= s.tickRate; s.tick++) {
+        for (const p of s.players) runRules("tick", p, s);
+      }
+      if (event !== "tick") runRules(event, s.players[0], s);
+      assert.deepEqual(s.players.map(p => p[key]), expected, text);
+    }
+  }
+});
