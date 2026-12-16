@@ -15,11 +15,12 @@ const PLATFORMS = [
   { x: 380, y: 260, w: 200, h: 16 },
 ];
 const BASE = 32;          // player size in px at size 1
-const RUN = 320;          // px/s at speed 1
-const ACCEL = 12;         // how fast vx approaches the input target (per second)
+const RUN = 300;          // px/s at speed 1
+const ACCEL = 2400;       // px/s² that vx moves toward the input target (keeps launches visible)
 const GRAVITY = 1800;     // px/s² at gravity 1
-const JUMP = 720;         // px/s at jumpPower 1
-const MAX_FALL = 1500;
+const JUMP = 700;         // px/s at jumpPower 1
+const MAX_V = 1200;       // |vx| and |vy| cap
+const LIMITS = { gravity: [0.2, 3], speed: [0.3, 3], jumpPower: [0.3, 3], size: [0.5, 2.5] };
 const COLORS = ["#ff3b6b", "#2fd3ff"];
 const SPAWN_X = [90, W - 90 - BASE];
 
@@ -150,22 +151,36 @@ function submitRule(player, text) {
     .finally(() => pending.delete(player.id));
 }
 
-function num(v, fallback) { return Number.isFinite(v) ? v : fallback; }
+function clampNum(v, min, max, fallback) {
+  return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
+}
+
+// Keep a player fully inside the arena (walls, floor, ceiling).
+function keepInside(p, s) {
+  p.x = clampNum(p.x, WALL, W - WALL - s, WALL);
+  p.y = clampNum(p.y, 0, FLOOR - s, FLOOR - s);
+}
+
+// Make a player valid after anything (a rule, a reset) may have changed it:
+// numbers finite and in range, resized around the feet, fully inside the arena.
+function fitPlayer(p) {
+  for (const [k, [min, max]] of Object.entries(LIMITS)) p[k] = clampNum(p[k], min, max, 1);
+  p.vx = clampNum(p.vx, -MAX_V, MAX_V, 0);
+  p.vy = clampNum(p.vy, -MAX_V, MAX_V, 0);
+  const s = BASE * p.size, old = BASE * (lastSize.get(p.id) || p.size);
+  if (s !== old) { p.x -= (s - old) / 2; p.y -= s - old; lastSize.set(p.id, p.size); }
+  keepInside(p, s);
+}
 
 function movePlayer(p, dt) {
-  // Keep multipliers sane if a rule sets garbage.
-  p.gravity = num(p.gravity, 1); p.speed = num(p.speed, 1);
-  p.jumpPower = num(p.jumpPower, 1); p.size = Math.max(0.2, num(p.size, 1));
-  p.vx = num(p.vx, 0); p.vy = num(p.vy, 0);
+  fitPlayer(p);
+  const s = BASE * p.size;
 
-  // Grow/shrink around the feet so size changes don't push through floors.
-  const s = BASE * p.size, old = BASE * lastSize.get(p.id);
-  if (s !== old) { p.x -= (s - old) / 2; p.y -= s - old; lastSize.set(p.id, p.size); }
-
-  const inp = inputs.get(p.id);
+  const inp = inputs.get(p.id) || {};
   const dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
   const target = dir * RUN * p.speed;
-  p.vx += (target - p.vx) * Math.min(1, ACCEL * dt);
+  const diff = target - p.vx, step = ACCEL * dt;
+  p.vx = Math.abs(diff) <= step ? target : p.vx + Math.sign(diff) * step;
 
   if (inp.jump && p.onGround) {
     p.vy = -JUMP * p.jumpPower;
@@ -173,15 +188,16 @@ function movePlayer(p, dt) {
     safeRun("jump", p);
   }
 
-  p.vy = Math.min(MAX_FALL, p.vy + GRAVITY * p.gravity * dt);
+  p.vy = clampNum(p.vy + GRAVITY * p.gravity * dt, -MAX_V, MAX_V, 0);
+  p.vx = clampNum(p.vx, -MAX_V, MAX_V, 0);
 
   // Horizontal + walls
   p.x += p.vx * dt;
   let wall = false;
-  if (p.x < WALL) { p.x = WALL; p.vx = Math.max(0, p.vx); wall = true; }
-  if (p.x + s > W - WALL) { p.x = W - WALL - s; p.vx = Math.min(0, p.vx); wall = true; }
+  if (p.x <= WALL) { p.x = WALL; p.vx = Math.max(0, p.vx); wall = true; }
+  if (p.x + s >= W - WALL) { p.x = W - WALL - s; p.vx = Math.min(0, p.vx); wall = true; }
 
-  // Vertical + floor + one-way platforms
+  // Vertical + floor + ceiling + one-way platforms
   const prevBottom = p.y + s;
   p.y += p.vy * dt;
   p.onGround = false;
@@ -198,17 +214,21 @@ function movePlayer(p, dt) {
   if (wall && !touching.get(p.id)) safeRun("touchWall", p);
   touching.set(p.id, wall);
 }
+// Jump/touchWall rules can change other players mid-loop; refit everyone after movement too.
+function fitAll() { for (const p of state.players) fitPlayer(p); }
 
 function tick() {
   const dt = 1 / 30;
   state.tick++;
   for (const p of state.players) movePlayer(p, dt);
+  fitAll();
   updateCrown();
   if (state.tick % 30 === 0) {
     const holder = state.players.find((p) => p.id === crown.holderId);
     if (holder) holder.score += 1;
   }
   for (const p of state.players) safeRun("tick", p);
+  for (const p of state.players) fitPlayer(p); // rules may have resized or launched anyone
   broadcast({
     type: "state", state,
     crown: { x: crown.x, y: crown.y, holderId: crown.holderId },
