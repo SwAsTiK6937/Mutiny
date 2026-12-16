@@ -14,8 +14,10 @@ export const GRAVITY = 1800;     // px/s² at gravity 1
 export const JUMP = 700;         // px/s at jumpPower 1
 export const MAX_V = 1200;       // |vx| and |vy| cap
 export const LIMITS = { gravity: [0.2, 3], speed: [0.3, 3], jumpPower: [0.3, 3], size: [0.5, 2.5] };
-export const SPAWN_X = [90, W - 90 - BASE];
-export const NAMES = ["Red", "Blue"];
+// Slots 0-1 start on the floor; 2-3 on the side platforms, clear of the rule text box.
+export const SPAWN_X = [90, W - 90 - BASE, 254, 674];
+const SPAWN_Y = [FLOOR - BASE, FLOOR - BASE, 380 - BASE, 380 - BASE];
+export const NAMES = ["Red", "Blue", "Green", "Orange"];
 
 // Per-player physics memory, kept off the contract objects (so it is never sent to browsers).
 const lastSize = new WeakMap(); // player -> size at the last fit, to grow/shrink around the feet
@@ -39,7 +41,7 @@ export function createState(playerCount = 0) {
 
 // Put a player at its slot's spawn point, at rest, and forget old size/wall history.
 export function spawnPlayer(p, slot) {
-  Object.assign(p, { x: SPAWN_X[slot] ?? SPAWN_X[0], y: FLOOR - BASE, vx: 0, vy: 0, onGround: true, hasCrown: false });
+  Object.assign(p, { x: SPAWN_X[slot] ?? SPAWN_X[0], y: SPAWN_Y[slot] ?? SPAWN_Y[0], vx: 0, vy: 0, onGround: true, hasCrown: false });
   lastSize.set(p, p.size);
   touching.set(p, false);
 }

@@ -10,22 +10,67 @@ let shakeStart = -1e9;
 
 let myId = null, world = null, snap = null;
 
-const isHost = new URLSearchParams(location.search).get("host") === "1";
-// The token lets a refreshed page get its old slot back. sessionStorage is per tab,
-// so two tabs in one browser are still two players.
-const query = new URLSearchParams(location.search);
-const savedToken = sessionStorage.getItem("mutinyToken");
-if (savedToken) query.set("token", savedToken);
-const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/?${query}`);
+let isHost = false; // the server says who the host is (hostId in each snapshot)
+let ws = null, refused = false, roomCode = null;
 let lastSubmitted = "";
 
-ws.onmessage = (e) => {
+// ---- Rooms ----
+// No ?room= in the link: show the home screen. The token lets a refreshed page get its old
+// slot back; it is kept per room in sessionStorage, which is per tab, so two tabs are two players.
+const pageRoom = (new URLSearchParams(location.search).get("room") || "").trim().toUpperCase();
+const tokenKey = (code) => `mutiny:${code}`;
+
+function connect(query) {
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/?${query}`);
+  ws.onmessage = onMessage;
+  ws.onclose = () => { if (!refused) statusEl.textContent = "Disconnected. Refresh to rejoin."; };
+}
+
+function showMessage(title, text) {
+  $("home").hidden = true;
+  $("roomPanel").hidden = true;
+  $("messageTitle").textContent = title;
+  $("messageText").textContent = text;
+  $("message").hidden = false;
+}
+
+$("createBtn").addEventListener("click", () => {
+  $("home").hidden = true;
+  connect(new URLSearchParams({ create: "1" }));
+});
+$("joinForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const code = $("joinCode").value.trim().toUpperCase();
+  if (code) location.href = `/?room=${encodeURIComponent(code)}`;
+});
+$("copyLink").addEventListener("click", async () => {
+  const link = $("roomLink").textContent;
+  try { await navigator.clipboard.writeText(link); $("copyLink").textContent = "Copied!"; }
+  catch { getSelection().selectAllChildren($("roomLink")); $("copyLink").textContent = "Press Ctrl+C"; }
+  setTimeout(() => { $("copyLink").textContent = "Copy link"; }, 2000);
+});
+
+if (pageRoom) {
+  $("home").hidden = true;
+  const query = new URLSearchParams({ room: pageRoom });
+  const saved = sessionStorage.getItem(tokenKey(pageRoom));
+  if (saved) query.set("token", saved);
+  connect(query);
+}
+
+function onMessage(e) {
   const msg = JSON.parse(e.data);
   if (msg.type === "welcome") {
-    myId = msg.id; world = msg.world;
-    if (msg.token) sessionStorage.setItem("mutinyToken", msg.token);
-    statusEl.textContent = myId ? "" : "Match full";
-    statusEl.classList.toggle("full", !myId);
+    myId = msg.id; world = msg.world; roomCode = msg.room;
+    sessionStorage.setItem(tokenKey(roomCode), msg.token);
+    if (!pageRoom) history.replaceState(null, "", `/?room=${roomCode}`); // a created room gets its own link
+    $("roomCode").textContent = roomCode;
+    $("roomLink").textContent = `${location.origin}/?room=${roomCode}`;
+    $("roomPanel").hidden = false;
+  } else if (msg.type === "error") {
+    refused = true;
+    if (msg.reason === "full") showMessage("Room full", "This room already has 4 players.");
+    else showMessage("Room not found", "Check the code, or create a new room.");
   } else if (msg.type === "state") {
     snap = msg;
     msg.t = performance.now();
@@ -38,14 +83,13 @@ ws.onmessage = (e) => {
   } else if (msg.type === "ruleFailed") {
     showBanner("Rule failed", msg.error, false, true);
     // Our own failure: give the text back so the player can fix it and retry.
-    const me = isHost ? "Host" : snap?.state.players.find((p) => p.id === myId)?.name;
+    const me = snap?.state.players.find((p) => p.id === myId)?.name;
     if ((!msg.by || msg.by === me) && !ruleText.value) ruleText.value = lastSubmitted;
   } else if (msg.type === "reset") {
     $("banner").hidden = true;
     ruleText.value = "";
   }
-};
-ws.onclose = () => { statusEl.textContent = "Disconnected. Refresh to rejoin."; };
+}
 
 // ---- HUD ----
 let lastRulesKey = null;
@@ -66,8 +110,11 @@ function updateHud() {
   w.hidden = !snap.writing.length;
   if (snap.writing.length) w.textContent = `Writing rule... (${snap.writing.join(", ")})`;
 
-  if (isHost) ruleText.placeholder = "Host: type a rule and press Enter";
-  const canWrite = isHost ? !snap.hostBusy : myId !== null && snap.writers.includes(myId);
+  isHost = myId !== null && snap.hostId === myId;
+  $("hostHint").hidden = !isHost;
+  $("waiting").hidden = snap.state.players.length > 1;
+  ruleText.placeholder = isHost ? "Host: type a rule and press Enter" : 'Who + what happens, e.g. "make the loser faster"';
+  const canWrite = myId !== null && snap.writers.includes(myId);
   if (canWrite && form.hidden) form.hidden = false;
   if (!canWrite && !form.hidden) { form.hidden = true; ruleText.blur(); }
 }
@@ -86,7 +133,7 @@ form.addEventListener("submit", (e) => {
   const text = ruleText.value.trim();
   if (!text) return;
   lastSubmitted = text;
-  ws.send(JSON.stringify({ type: "rule", text }));
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "rule", text }));
   ruleText.value = "";
   ruleText.blur();
 });
@@ -103,10 +150,11 @@ const KEYMAP = { ArrowLeft: "left", KeyA: "left", ArrowRight: "right", KeyD: "ri
   ArrowUp: "jump", KeyW: "jump", Space: "jump" };
 
 function sendInput() {
-  if (ws.readyState === 1) ws.send(JSON.stringify({ type: "input", ...keys }));
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "input", ...keys }));
 }
 function onKey(e, down) {
-  if (e.target === ruleText) return; // typing: ignore movement and host keys
+  if (e.target === ruleText || e.target === $("joinCode")) return; // typing: ignore movement and host keys
+  if (!ws || ws.readyState !== 1) return;
   if (down && isHost && ["Digit1", "Digit2", "Digit3"].includes(e.code)) {
     if (!e.repeat) ws.send(JSON.stringify({ type: "prewritten", index: Number(e.code.slice(5)) - 1 }));
     return;
@@ -140,7 +188,7 @@ function interpolated(now) {
     if (!pa || Math.hypot(pb.x - pa.x, pb.y - pa.y) > 200) return pb;
     return { ...pb, x: lerp(pa.x, pb.x, t), y: lerp(pa.y, pb.y, t), size: lerp(pa.size, pb.size, t) };
   });
-  return { players, crown: b.crown, colors: b.colors };
+  return { players, crown: b.crown, colors: b.colors, slots: b.slots };
 }
 
 function roundRect(x, y, w, h, r) {
@@ -209,14 +257,14 @@ function draw(now) {
   ctx.restore();
 
   // Scores (not shaken)
-  // Red always on the left, Blue on the right, so a refresh never swaps them.
-  ctx.font = "900 30px system-ui";
+  // One column per slot (Red, Blue, Green, Orange), so a refresh never moves a score.
+  ctx.font = "900 24px system-ui";
   ctx.shadowColor = "#000"; ctx.shadowBlur = 6;
+  const colW = (W - 80) / 4;
   for (const p of view.players) {
-    const left = p.name === "Red";
     ctx.fillStyle = view.colors[p.id];
-    ctx.textAlign = left ? "left" : "right";
-    ctx.fillText(`${p.hasCrown ? "\u265B " : ""}${p.name}${p.id === myId ? " (you)" : ""}  ${p.score}`, left ? 40 : W - 40, 40);
+    ctx.fillText(`${p.hasCrown ? "\u265B " : ""}${p.name}${p.id === myId ? " (you)" : ""}  ${p.score}`,
+      40 + (view.slots[p.id] ?? 0) * colW, 40, colW - 10);
   }
   ctx.shadowBlur = 0;
   ctx.textAlign = "left";
