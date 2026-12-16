@@ -10,59 +10,81 @@ let shakeStart = -1e9;
 
 let myId = null, world = null, snap = null;
 
-const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/${location.search}`);
 const isHost = new URLSearchParams(location.search).get("host") === "1";
+// The token lets a refreshed page get its old slot back. sessionStorage is per tab,
+// so two tabs in one browser are still two players.
+const query = new URLSearchParams(location.search);
+const savedToken = sessionStorage.getItem("mutinyToken");
+if (savedToken) query.set("token", savedToken);
+const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/?${query}`);
+let lastSubmitted = "";
+
 ws.onmessage = (e) => {
   const msg = JSON.parse(e.data);
   if (msg.type === "welcome") {
     myId = msg.id; world = msg.world;
-    statusEl.textContent = myId ? "" : "Match full: spectating";
+    if (msg.token) sessionStorage.setItem("mutinyToken", msg.token);
+    statusEl.textContent = myId ? "" : "Match full";
+    statusEl.classList.toggle("full", !myId);
   } else if (msg.type === "state") {
     snap = msg;
     msg.t = performance.now();
     buffer.push(msg);
     if (buffer.length > 10) buffer.shift();
     updateHud();
-  } else if (msg.type === "writing") {
-    $("writing").textContent = `${msg.by} is writing a rule...`;
-    $("writing").hidden = false;
   } else if (msg.type === "rule") {
-    $("writing").hidden = true;
-    showBanner(msg.name, msg.summary, msg.source === "prewritten");
+    showBanner(msg.name, msg.summary, msg.source === "prewritten", false);
     shakeStart = performance.now();
   } else if (msg.type === "ruleFailed") {
-    $("writing").hidden = true;
-    showBanner("Rule failed", msg.error, false);
+    showBanner("Rule failed", msg.error, false, true);
+    // Our own failure: give the text back so the player can fix it and retry.
+    const me = isHost ? "Host" : snap?.state.players.find((p) => p.id === myId)?.name;
+    if ((!msg.by || msg.by === me) && !ruleText.value) ruleText.value = lastSubmitted;
+  } else if (msg.type === "reset") {
+    $("banner").hidden = true;
+    ruleText.value = "";
   }
 };
 ws.onclose = () => { statusEl.textContent = "Disconnected. Refresh to rejoin."; };
 
 // ---- HUD ----
-function esc(s) { return String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`); }
-let lastRulesKey = "";
+let lastRulesKey = null;
 function updateHud() {
-  const key = snap.state.rules.map((r) => r.name).join("\n");
+  // Up to 5 rules, newest first. Plain text only.
+  const names = snap.state.rules.slice(-5).reverse().map((r) => String(r.name));
+  const key = JSON.stringify(names);
   if (key !== lastRulesKey) {
     lastRulesKey = key;
-    $("rulesList").innerHTML = snap.state.rules.map((r) => `<li>${esc(r.name)}</li>`).join("") || "<li>None yet</li>";
+    const list = $("rulesList");
+    list.replaceChildren(...(names.length ? names : ["None yet"]).map((n) => {
+      const li = document.createElement("li");
+      li.textContent = n;
+      return li;
+    }));
   }
+  const w = $("writing");
+  w.hidden = !snap.writing.length;
+  if (snap.writing.length) w.textContent = `Writing rule... (${snap.writing.join(", ")})`;
+
   if (isHost) ruleText.placeholder = "Host: type a rule and press Enter";
-  const canWrite = myId !== null && snap.writers.includes(myId);
+  const canWrite = isHost ? !snap.hostBusy : myId !== null && snap.writers.includes(myId);
   if (canWrite && form.hidden) form.hidden = false;
   if (!canWrite && !form.hidden) { form.hidden = true; ruleText.blur(); }
 }
-function showBanner(name, summary, prewritten) {
+function showBanner(name, summary, prewritten, isError) {
   $("bannerName").textContent = name;
   $("bannerSummary").textContent = summary || "";
   $("bannerSource").hidden = !prewritten;
+  $("banner").classList.toggle("error", isError);
   $("banner").hidden = false;
   clearTimeout(bannerTimer);
-  bannerTimer = setTimeout(() => { $("banner").hidden = true; }, 4000);
+  bannerTimer = setTimeout(() => { $("banner").hidden = true; }, 3000);
 }
 form.addEventListener("submit", (e) => {
   e.preventDefault();
   const text = ruleText.value.trim();
   if (!text) return;
+  lastSubmitted = text;
   ws.send(JSON.stringify({ type: "rule", text }));
   ruleText.value = "";
   ruleText.blur();
@@ -81,7 +103,11 @@ function sendInput() {
 function onKey(e, down) {
   if (e.target === ruleText) return; // typing: ignore movement and host keys
   if (down && isHost && ["Digit1", "Digit2", "Digit3"].includes(e.code)) {
-    ws.send(JSON.stringify({ type: "prewritten", index: Number(e.code.slice(5)) - 1 }));
+    if (!e.repeat) ws.send(JSON.stringify({ type: "prewritten", index: Number(e.code.slice(5)) - 1 }));
+    return;
+  }
+  if (down && isHost && e.code === "KeyR") {
+    if (!e.repeat) ws.send(JSON.stringify({ type: "reset" }));
     return;
   }
   const k = KEYMAP[e.code];

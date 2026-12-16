@@ -2,6 +2,7 @@ import "dotenv/config";
 import express from "express";
 import http from "http";
 import os from "os";
+import { randomUUID } from "crypto";
 import { WebSocketServer } from "ws";
 import { PREWRITTEN, addRule, runRules, translate } from "./rules.js";
 
@@ -28,19 +29,23 @@ const CROWN_HOME = { x: 480, y: 230 };
 const CROWN_W = 28, CROWN_H = 20;
 const STEAL_COOLDOWN_TICKS = 30; // 1 second
 const RULE_COOLDOWN_MS = 10000;
+const MAX_RULE_CHARS = 120;
+const REJOIN_GRACE_MS = 10000;   // a refreshed page gets its old slot back within this time
 
 const state = { players: [], rules: [], tick: 0, tickRate: 30 };
 const crown = { x: CROWN_HOME.x, y: CROWN_HOME.y, holderId: null, lastTransferTick: -999 };
-const lastRuleAt = new Map(); // id -> ms of last submitted rule
-const pending = new Set();    // ids waiting for translate
-const hosts = new Set();      // ids that joined with ?host=1
+
+// Two slots. Each keeps its player (score, colour) across a page refresh.
+// slot = { token, player, ws, leftAt }
+const slots = [null, null];
+const lastRuleAt = new Map(); // player id -> ms of last successful rule
+const writing = new Map();    // writer key ("p<id>" or "host") -> name, while translate runs
+let matchGen = 0;             // bumped by reset; late translate results from before are dropped
 
 // Per-player server-only data, kept off the contract objects.
 const inputs = new Map();   // id -> { left, right, jump }
 const touching = new Map(); // id -> was touching a wall last tick
 const lastSize = new Map(); // id -> size last tick
-const colors = new Map();   // id -> colour
-const sockets = new Map();  // ws -> player id
 
 let nextId = 1;
 
@@ -48,28 +53,75 @@ function safeRun(event, player) {
   try { runRules(event, player, state); } catch (e) { console.error("runRules error:", e); }
 }
 
-function addPlayer() {
-  const used = new Set(state.players.map((p) => colors.get(p.id)));
-  const slot = COLORS.findIndex((c) => !used.has(c));
-  const id = nextId++;
-  const player = {
-    id, name: slot === 0 ? "Red" : "Blue",
-    x: SPAWN_X[slot], y: FLOOR - BASE, vx: 0, vy: 0, onGround: true,
-    hasCrown: false, score: 0, gravity: 1, speed: 1, jumpPower: 1, size: 1,
-  };
-  state.players.push(player);
-  colors.set(id, COLORS[slot]);
-  inputs.set(id, { left: false, right: false, jump: false });
-  touching.set(id, false);
-  lastSize.set(id, 1);
-  return player;
+function spawn(p, i) {
+  Object.assign(p, { x: SPAWN_X[i], y: FLOOR - BASE, vx: 0, vy: 0, onGround: true, hasCrown: false });
 }
 
-function removePlayer(id) {
-  if (crown.holderId === id) dropCrownHome();
-  lastRuleAt.delete(id); pending.delete(id); hosts.delete(id);
-  state.players = state.players.filter((p) => p.id !== id);
-  inputs.delete(id); touching.delete(id); lastSize.delete(id); colors.delete(id);
+function resetMultipliers(p) {
+  Object.assign(p, { gravity: 1, speed: 1, jumpPower: 1, size: 1 });
+  lastSize.set(p.id, 1);
+}
+
+// Put a slot's player into the match.
+function enterMatch(i) {
+  const p = slots[i].player;
+  spawn(p, i);
+  lastSize.set(p.id, p.size);
+  inputs.set(p.id, { left: false, right: false, jump: false });
+  touching.set(p.id, false);
+  if (!state.players.includes(p)) state.players.push(p);
+}
+
+function newPlayer(i) {
+  return {
+    id: nextId++, name: i === 0 ? "Red" : "Blue",
+    x: 0, y: 0, vx: 0, vy: 0, onGround: true,
+    hasCrown: false, score: 0, gravity: 1, speed: 1, jumpPower: 1, size: 1,
+  };
+}
+
+// Returns the slot index for a new connection, or -1 if the match is full.
+function claimSlot(ws, token) {
+  const now = Date.now();
+  let i = slots.findIndex((s) => s && s.token === token && !s.ws);
+  if (i === -1) {
+    i = slots.findIndex((s) => !s || (!s.ws && now - s.leftAt > REJOIN_GRACE_MS));
+    if (i === -1) return -1;
+    if (slots[i]) forget(slots[i].player.id);
+    slots[i] = { token: randomUUID(), player: newPlayer(i), ws: null, leftAt: 0 };
+  }
+  slots[i].ws = ws;
+  enterMatch(i);
+  return i;
+}
+
+function forget(id) {
+  inputs.delete(id); touching.delete(id); lastSize.delete(id); lastRuleAt.delete(id);
+}
+
+function leaveMatch(i) {
+  const p = slots[i].player;
+  if (crown.holderId === p.id) dropCrownHome();
+  p.hasCrown = false;
+  state.players = state.players.filter((q) => q !== p);
+  slots[i].ws = null;
+  slots[i].leftAt = Date.now();
+}
+
+function resetMatch() {
+  matchGen++;
+  state.rules.splice(0, state.rules.length);
+  lastRuleAt.clear();
+  writing.clear();
+  dropCrownHome();
+  crown.lastTransferTick = -999;
+  slots.forEach((s, i) => {
+    if (!s) return;
+    s.player.score = 0;
+    resetMultipliers(s.player);
+    spawn(s.player, i);
+  });
+  broadcast({ type: "reset" });
 }
 
 function dropCrownHome() {
@@ -112,14 +164,14 @@ function updateCrown() {
   }
 }
 
+// Players (by id) who may write a rule right now: lowest score (ties: both), off cooldown, not already waiting.
 function writers() {
   if (!state.players.length) return [];
   const low = Math.min(...state.players.map((p) => p.score));
   const now = Date.now();
   return state.players
-    .filter((p) => hosts.has(p.id) ||
-      (p.score === low && now - (lastRuleAt.get(p.id) || 0) >= RULE_COOLDOWN_MS))
-    .filter((p) => !pending.has(p.id))
+    .filter((p) => p.score === low && now - (lastRuleAt.get(p.id) || 0) >= RULE_COOLDOWN_MS)
+    .filter((p) => !writing.has("p" + p.id))
     .map((p) => p.id);
 }
 
@@ -127,28 +179,48 @@ function landRule(rule, source, byName) {
   let res;
   try { res = addRule(state, rule); } catch (e) { console.error("addRule error:", e); return false; }
   if (res && res.ok === false) return false;
-  broadcast({ type: "rule", name: rule.name, summary: rule.summary, source, by: byName });
+  broadcast({ type: "rule", name: String(rule.name), summary: String(rule.summary ?? ""), source, by: byName });
   return true;
 }
 
-function submitRule(player, text) {
-  if (!writers().includes(player.id)) return;
-  text = String(text || "").slice(0, 200);
-  pending.add(player.id);
-  lastRuleAt.set(player.id, Date.now());
-  broadcast({ type: "writing", by: player.name });
+// Only reply to the one connection (nothing started, so nothing for others to clear).
+function reject(ws, error) {
+  if (ws.readyState === 1) ws.send(JSON.stringify({ type: "ruleFailed", error }));
+}
+
+function submitRule(ws, player, isHost, text) {
+  const key = isHost ? "host" : player ? "p" + player.id : null;
+  if (!key) return;
+  if (writing.has(key)) return reject(ws, "Still writing your last rule");
+  if (!isHost && !writers().includes(player.id)) {
+    const wait = RULE_COOLDOWN_MS - (Date.now() - (lastRuleAt.get(player.id) || 0));
+    const lowest = player.score === Math.min(...state.players.map((p) => p.score));
+    return reject(ws, lowest && wait > 0 ? `Wait ${Math.ceil(wait / 1000)}s before your next rule`
+      : "Only the lowest scorer can write a rule");
+  }
+  if (typeof text !== "string" || !text.trim()) return reject(ws, "Type a rule first");
+  text = text.trim();
+  if (text.length > MAX_RULE_CHARS) return reject(ws, `Rules are limited to ${MAX_RULE_CHARS} characters`);
+
+  const name = isHost ? "Host" : player.name;
+  const gen = matchGen;
+  writing.set(key, name);
   // Never awaited by the game loop: the match keeps running.
   Promise.resolve()
     .then(() => translate(text))
     .then((res) => {
-      if (res && res.ok && res.rule && landRule(res.rule, res.source, player.name)) return;
-      else broadcast({ type: "ruleFailed", by: player.name, error: (res && res.error) || "Could not make that rule" });
+      if (gen !== matchGen) return; // match was reset meanwhile
+      if (res && res.ok && res.rule && landRule(res.rule, res.source, name)) {
+        if (player) lastRuleAt.set(player.id, Date.now()); // cooldown only after success
+      } else {
+        broadcast({ type: "ruleFailed", by: name, error: String((res && res.error) || "Could not make that rule") });
+      }
     })
     .catch((e) => {
       console.error("translate error:", e);
-      broadcast({ type: "ruleFailed", by: player.name, error: "Rule translator crashed" });
+      if (gen === matchGen) broadcast({ type: "ruleFailed", by: name, error: "The rule translator failed. Try again." });
     })
-    .finally(() => pending.delete(player.id));
+    .finally(() => { if (gen === matchGen) writing.delete(key); });
 }
 
 function clampNum(v, min, max, fallback) {
@@ -233,8 +305,9 @@ function tick() {
     type: "state", state,
     crown: { x: crown.x, y: crown.y, holderId: crown.holderId },
     writers: writers(),
-    pending: [...pending],
-    colors: Object.fromEntries(colors),
+    hostBusy: writing.has("host"),
+    writing: [...writing.values()],
+    colors: Object.fromEntries(slots.filter(Boolean).map((s, i) => [s.player.id, COLORS[slots.indexOf(s)]])),
   });
 }
 
@@ -250,33 +323,30 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
 wss.on("connection", (ws, req) => {
-  let player = null;
-  const isHost = new URL(req.url, "http://x").searchParams.get("host") === "1";
-  if (state.players.length < 2) {
-    player = addPlayer();
-    sockets.set(ws, player.id);
-    if (isHost) hosts.add(player.id);
-  }
-  ws.send(JSON.stringify({ type: "welcome", id: player ? player.id : null,
+  const params = new URL(req.url, "http://x").searchParams;
+  const isHost = params.get("host") === "1";
+  const i = claimSlot(ws, params.get("token"));
+  const player = i === -1 ? null : slots[i].player;
+  ws.send(JSON.stringify({ type: "welcome", id: player ? player.id : null, token: i === -1 ? null : slots[i].token,
     world: { W, H, WALL, FLOOR, PLATFORMS, BASE } }));
 
   ws.on("message", (raw) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
+    if (!msg || typeof msg !== "object") return;
     if (msg.type === "input" && player) {
       inputs.set(player.id, { left: !!msg.left, right: !!msg.right, jump: !!msg.jump });
-    } else if (msg.type === "rule" && player) {
-      submitRule(player, msg.text);
+    } else if (msg.type === "rule") {
+      submitRule(ws, player, isHost, msg.text);
     } else if (msg.type === "prewritten" && isHost) {
       const rule = PREWRITTEN[msg.index];
       if (rule) landRule(rule, "prewritten", "Host");
+    } else if (msg.type === "reset" && isHost) {
+      resetMatch();
     }
   });
 
-  ws.on("close", () => {
-    if (player) removePlayer(player.id);
-    sockets.delete(ws);
-  });
+  ws.on("close", () => { if (i !== -1 && slots[i] && slots[i].ws === ws) leaveMatch(i); });
   ws.on("error", () => {});
 });
 
