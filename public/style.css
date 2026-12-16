@@ -18,8 +18,12 @@ canvas { width: 100%; height: 100%; display: block; }
 #banner { overflow-wrap: anywhere; }
 #bannerName { font-size: clamp(28px, 4.5vw, 64px); font-weight: 900; color: #ffd21f; text-transform: uppercase; letter-spacing: 1px; }
 #bannerSummary { font-size: clamp(16px, 2vw, 28px); margin-top: 6px; }
+#bannerHint { font-size: clamp(14px, 1.6vw, 22px); margin-top: 8px; color: #7cf6ff; }
 #bannerSource { display: inline-block; margin-top: 8px; font-size: 13px; padding: 2px 8px; border: 1px solid currentColor; border-radius: 99px; opacity: 0.7; }
-#ruleForm { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; width: min(600px, 90%); }
+#ruleForm { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; flex-wrap: wrap; gap: 8px; width: min(600px, 90%); }
+#ruleExamples { flex-basis: 100%; display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
+#ruleForm #ruleExamples .example { font-size: 13px; padding: 3px 10px; border-radius: 99px; border: 1px solid #7cf6ff; background: rgba(10, 4, 24, 0.8); color: #7cf6ff; font-weight: 400; cursor: pointer; }
+#ruleForm #ruleExamples .example:hover { background: #7cf6ff; color: #12082a; }
 #ruleForm input { flex: 1; font-size: 16px; padding: 8px 12px; border-radius: 8px; border: 2px solid #ffd21f; background: #1b1633; color: #fff; }
 #ruleForm button { font-size: 16px; padding: 8px 14px; border-radius: 8px; border: 0; background: #ffd21f; font-weight: 700; cursor: pointer; }
 [hidden] { display: none !important; }

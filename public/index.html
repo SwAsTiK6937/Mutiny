@@ -14,11 +14,17 @@
     <div id="banner" hidden>
       <div id="bannerName"></div>
       <div id="bannerSummary"></div>
+      <div id="bannerHint" hidden>Write a full sentence, e.g. "touching a wall launches you"</div>
       <div id="bannerSource" hidden>prewritten</div>
     </div>
     <form id="ruleForm" hidden autocomplete="off">
-      <input id="ruleText" maxlength="120" placeholder="Your turn: type a new rule and press Enter">
+      <input id="ruleText" maxlength="120" placeholder='Who + what happens, e.g. "make the loser faster"'>
       <button>Add rule</button>
+      <div id="ruleExamples">
+        <button type="button" class="example">touching a wall launches you</button>
+        <button type="button" class="example">make the loser faster</button>
+        <button type="button" class="example">every jump makes you tiny</button>
+      </div>
     </form>
   </div>
   <script type="module" src="game.js"></script>

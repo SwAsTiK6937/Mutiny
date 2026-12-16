@@ -75,6 +75,7 @@ function showBanner(name, summary, prewritten, isError) {
   $("bannerName").textContent = name;
   $("bannerSummary").textContent = summary || "";
   $("bannerSource").hidden = !prewritten;
+  $("bannerHint").hidden = !isError;
   $("banner").classList.toggle("error", isError);
   $("banner").hidden = false;
   clearTimeout(bannerTimer);
@@ -89,6 +90,10 @@ form.addEventListener("submit", (e) => {
   ruleText.value = "";
   ruleText.blur();
 });
+// Examples fill the box without submitting. Focusing the box releases held keys, so the player stays put.
+for (const btn of document.querySelectorAll("#ruleExamples .example")) {
+  btn.addEventListener("click", () => { ruleText.value = btn.textContent; ruleText.focus(); });
+}
 // Typing must not move the player: release held keys when the box gets focus.
 ruleText.addEventListener("focus", () => { keys.left = keys.right = keys.jump = false; sendInput(); });
 
@@ -187,7 +192,9 @@ function draw(now) {
     for (const ex of [0.32, 0.68]) { ctx.beginPath(); ctx.arc(p.x + s * ex + look * 1.5, p.y + s * 0.4, s * 0.06, 0, 7); ctx.fill(); }
     if (p.id === myId) {
       ctx.fillStyle = "#fff"; ctx.font = "bold 12px system-ui"; ctx.textAlign = "center";
-      ctx.fillText("YOU", p.x + s / 2, p.y + s + 14 > FLOOR ? p.y - (p.hasCrown ? 30 : 8) : p.y + s + 14);
+      // Holding the crown: always above the crown (which spans 6-34px above the player).
+      const labelY = p.hasCrown ? p.y - 40 : p.y + s + 14 > FLOOR ? p.y - 8 : p.y + s + 14;
+      ctx.fillText("YOU", p.x + s / 2, labelY);
     }
   }
 
