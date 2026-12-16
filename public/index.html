@@ -9,6 +9,26 @@
   <div id="stage">
     <canvas id="game" width="960" height="540"></canvas>
     <div id="status"></div>
+    <div id="home">
+      <h1>MUTINY</h1>
+      <p>Fight for the crown. Rewrite the rules while you play. 2 to 4 players.</p>
+      <button id="createBtn" type="button">Create room</button>
+      <form id="joinForm" autocomplete="off">
+        <input id="joinCode" maxlength="5" placeholder="Room code" aria-label="Room code">
+        <button>Join room</button>
+      </form>
+    </div>
+    <div id="message" hidden>
+      <h2 id="messageTitle"></h2>
+      <p id="messageText"></p>
+      <a href="/">Back to home</a>
+    </div>
+    <div id="roomPanel" hidden>
+      <div>Room <b id="roomCode"></b> <button id="copyLink" type="button">Copy link</button></div>
+      <div id="roomLink"></div>
+      <div id="waiting" hidden>Waiting for players. Share the link.</div>
+      <div id="hostHint" hidden>You're the host: 1-3 add rules, R resets</div>
+    </div>
     <div id="rules"><h3>Active rules</h3><ol id="rulesList"></ol></div>
     <div id="writing" hidden>Writing rule...</div>
     <div id="banner" hidden>
