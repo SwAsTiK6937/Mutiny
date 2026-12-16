@@ -1,0 +1,138 @@
+// Movement and collision for Mutiny. No networking here: server.js owns sockets, rules and the crown.
+// Units: x, y are a player's top-left corner in px; vx, vy are px/s; negative vy is up.
+
+export const W = 960, H = 540, WALL = 20, FLOOR = 500;
+export const PLATFORMS = [
+  { x: 170, y: 380, w: 200, h: 16 },
+  { x: 590, y: 380, w: 200, h: 16 },
+  { x: 380, y: 260, w: 200, h: 16 },
+];
+export const BASE = 32;          // player size in px at size 1
+export const RUN = 300;          // px/s at speed 1
+export const ACCEL = 2400;       // px/s² that vx moves toward the input target (keeps launches visible)
+export const GRAVITY = 1800;     // px/s² at gravity 1
+export const JUMP = 700;         // px/s at jumpPower 1
+export const MAX_V = 1200;       // |vx| and |vy| cap
+export const LIMITS = { gravity: [0.2, 3], speed: [0.3, 3], jumpPower: [0.3, 3], size: [0.5, 2.5] };
+export const SPAWN_X = [90, W - 90 - BASE];
+export const NAMES = ["Red", "Blue"];
+
+// Per-player physics memory, kept off the contract objects (so it is never sent to browsers).
+const lastSize = new WeakMap(); // player -> size at the last fit, to grow/shrink around the feet
+const touching = new WeakMap(); // player -> was touching a wall after the last step
+
+export function createPlayer(slot, id = slot + 1) {
+  const p = {
+    id, name: NAMES[slot] ?? `P${slot + 1}`,
+    x: 0, y: 0, vx: 0, vy: 0, onGround: true,
+    hasCrown: false, score: 0, gravity: 1, speed: 1, jumpPower: 1, size: 1,
+  };
+  spawnPlayer(p, slot);
+  return p;
+}
+
+export function createState(playerCount = 0) {
+  const players = [];
+  for (let i = 0; i < playerCount; i++) players.push(createPlayer(i));
+  return { players, rules: [], tick: 0, tickRate: 30 };
+}
+
+// Put a player at its slot's spawn point, at rest, and forget old size/wall history.
+export function spawnPlayer(p, slot) {
+  Object.assign(p, { x: SPAWN_X[slot] ?? SPAWN_X[0], y: FLOOR - BASE, vx: 0, vy: 0, onGround: true, hasCrown: false });
+  lastSize.set(p, p.size);
+  touching.set(p, false);
+}
+
+function clampNum(v, min, max, fallback) {
+  return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
+}
+
+// Keep a player fully inside the arena (walls, floor, ceiling).
+function keepInside(p, s) {
+  p.x = clampNum(p.x, WALL, W - WALL - s, WALL);
+  p.y = clampNum(p.y, 0, FLOOR - s, FLOOR - s);
+}
+
+// Make a player valid after anything (a rule, a reset) may have changed it:
+// numbers finite and in range, resized around the feet, fully inside the arena.
+export function fitPlayer(p) {
+  for (const [k, [min, max]] of Object.entries(LIMITS)) p[k] = clampNum(p[k], min, max, 1);
+  p.vx = clampNum(p.vx, -MAX_V, MAX_V, 0);
+  p.vy = clampNum(p.vy, -MAX_V, MAX_V, 0);
+  const s = BASE * p.size, old = BASE * (lastSize.get(p) || p.size);
+  if (s !== old) { p.x -= (s - old) / 2; p.y -= s - old; lastSize.set(p, p.size); }
+  keepInside(p, s);
+}
+
+export function settle(state) {
+  for (const p of state.players) fitPlayer(p);
+}
+
+function movePlayer(p, inp, dt, onEvent) {
+  fitPlayer(p);
+  const s = BASE * p.size;
+
+  const dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+  const target = dir * RUN * p.speed;
+  const diff = target - p.vx, step = ACCEL * dt;
+  p.vx = Math.abs(diff) <= step ? target : p.vx + Math.sign(diff) * step;
+
+  if (inp.jump && p.onGround) {
+    p.vy = -JUMP * p.jumpPower;
+    p.onGround = false;
+    onEvent("jump", p);
+  }
+
+  p.vy = clampNum(p.vy + GRAVITY * p.gravity * dt, -MAX_V, MAX_V, 0);
+  p.vx = clampNum(p.vx, -MAX_V, MAX_V, 0);
+
+  // Horizontal + walls
+  p.x += p.vx * dt;
+  let wall = false;
+  if (p.x <= WALL) { p.x = WALL; p.vx = Math.max(0, p.vx); wall = true; }
+  if (p.x + s >= W - WALL) { p.x = W - WALL - s; p.vx = Math.min(0, p.vx); wall = true; }
+
+  // Vertical + floor + ceiling + one-way platforms
+  const prevBottom = p.y + s;
+  p.y += p.vy * dt;
+  p.onGround = false;
+  if (p.y < 0) { p.y = 0; p.vy = Math.max(0, p.vy); }
+  if (p.y + s >= FLOOR) { p.y = FLOOR - s; p.vy = 0; p.onGround = true; }
+  else if (p.vy >= 0) {
+    for (const pl of PLATFORMS) {
+      if (p.x + s > pl.x && p.x < pl.x + pl.w && prevBottom <= pl.y + 0.01 && p.y + s >= pl.y) {
+        p.y = pl.y - s; p.vy = 0; p.onGround = true; break;
+      }
+    }
+  }
+
+  // touchWall fires once, when wall contact begins.
+  if (wall && !touching.get(p)) onEvent("touchWall", p);
+  touching.set(p, wall);
+}
+
+// Advance one tick: bump state.tick, move every player in order, then refit everyone
+// (jump/touchWall rules can change other players mid-loop).
+// inputs: Map or object of player id -> { left, right, jump }.
+// onEvent(event, player) is called for "jump" and "touchWall" at the moment they happen.
+export function step(state, inputs, dt, onEvent = () => {}) {
+  state.tick++;
+  for (const p of state.players) {
+    const inp = (inputs && (typeof inputs.get === "function" ? inputs.get(p.id) : inputs[p.id])) || {};
+    movePlayer(p, inp, dt, onEvent);
+  }
+  settle(state);
+}
+
+// ---- Collision tests used by the crown logic ----
+export function overlaps(a, b) {
+  const sa = BASE * a.size, sb = BASE * b.size;
+  return a.x < b.x + sb && a.x + sa > b.x && a.y < b.y + sb && a.y + sa > b.y;
+}
+
+// Does player p touch a w x h box centred on (cx, cy)?
+export function touchesBox(p, cx, cy, w, h) {
+  const s = BASE * p.size;
+  return p.x < cx + w / 2 && p.x + s > cx - w / 2 && p.y < cy + h / 2 && p.y + s > cy - h / 2;
+}
