@@ -3,7 +3,7 @@ import express from "express";
 import http from "http";
 import os from "os";
 import { WebSocketServer } from "ws";
-import { PREWRITTEN, addRule, runRules, translate } from "./rules-stub.js";
+import { PREWRITTEN, addRule, runRules, translate } from "./rules.js";
 
 const PORT = 3000;
 
@@ -123,7 +123,9 @@ function writers() {
 }
 
 function landRule(rule, source, byName) {
-  try { addRule(state, rule); } catch (e) { console.error("addRule error:", e); return false; }
+  let res;
+  try { res = addRule(state, rule); } catch (e) { console.error("addRule error:", e); return false; }
+  if (res && res.ok === false) return false;
   broadcast({ type: "rule", name: rule.name, summary: rule.summary, source, by: byName });
   return true;
 }
@@ -138,7 +140,7 @@ function submitRule(player, text) {
   Promise.resolve()
     .then(() => translate(text))
     .then((res) => {
-      if (res && res.ok && res.rule) landRule(res.rule, res.source, player.name);
+      if (res && res.ok && res.rule && landRule(res.rule, res.source, player.name)) return;
       else broadcast({ type: "ruleFailed", by: player.name, error: (res && res.error) || "Could not make that rule" });
     })
     .catch((e) => {
