@@ -75,7 +75,7 @@ test("translation uses local presets without a key and validates API responses",
     else process.env.ANTHROPIC_API_KEY = original;
   });
   delete process.env.ANTHROPIC_API_KEY;
-  for (const [text, rule] of [["heavier crown", heavy], ["wall launches you", wall], ["everyone jumps", grow]]) {
+  for (const [text, rule] of [["heavier crown", heavy], ["wall launches you", wall], ["everyone grows when someone jumps", grow]]) {
     assert.deepEqual(await translate(text), { ok: true, rule, error: null, source: "prewritten" });
   }
   let reply = { ...wall, name: "Blast", do: { ...wall.do, vy: -5000 } };
@@ -90,10 +90,18 @@ test("translation uses local presets without a key and validates API responses",
   assert.equal(request.model, "claude-haiku-5-5");
   assert.equal(request.output_config.format.type, "json_schema");
   assert.deepEqual(JSON.parse(request.messages[0].content), { text: "blast upward" });
+  reply = { ...heavy, do: { ...heavy.do, amount: -20 } };
+  const clipped = await translate("loser " + "x".repeat(150));
+  assert.equal(clipped.rule.do.amount, -0.3);
+  assert.equal(clipped.rule.if, "noCrown");
+  const sent = JSON.parse(mock.mock.calls.at(-1).arguments[1].body);
+  assert.equal(JSON.parse(sent.messages[0].content).text.length, 120);
+  reply = null;
+  assert.equal((await translate("turn invisible")).ok, false);
   reply = { ...heavy, do: { type: "score", target: "self", amount: 1000 } };
-  assert.equal((await translate("give me points")).source, "prewritten");
+  assert.equal((await translate("heavier crown")).source, "prewritten");
   mock.mock.mockImplementation(async () => { throw new Error("timeout"); });
-  assert.equal((await translate("wall")).source, "prewritten");
+  assert.equal((await translate("wall launches you")).source, "prewritten");
 });
 
 test("summary follows validated fields and absent crown targets do nothing", () => {
