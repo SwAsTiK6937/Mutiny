@@ -4,7 +4,8 @@ const statusEl = document.getElementById("status");
 
 let myId = null, world = null, snap = null;
 
-const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`);
+const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/${location.search}`);
+const isHost = new URLSearchParams(location.search).get("host") === "1";
 ws.onmessage = (e) => {
   const msg = JSON.parse(e.data);
   if (msg.type === "welcome") {
@@ -25,6 +26,10 @@ function sendInput() {
   if (ws.readyState === 1) ws.send(JSON.stringify({ type: "input", ...keys }));
 }
 function onKey(e, down) {
+  if (down && isHost && ["Digit1", "Digit2", "Digit3"].includes(e.code)) {
+    ws.send(JSON.stringify({ type: "prewritten", index: Number(e.code.slice(5)) - 1 }));
+    return;
+  }
   const k = KEYMAP[e.code];
   if (!k) return;
   e.preventDefault();
@@ -53,5 +58,27 @@ function draw() {
     ctx.fillStyle = snap.colors[p.id] || "#fff";
     ctx.fillRect(p.x, p.y, s, s);
   }
+
+  const c = snap.crown;
+  const holder = snap.state.players.find((p) => p.id === c.holderId);
+  const cx = holder ? holder.x + (BASE * holder.size) / 2 : c.x;
+  const cy = holder ? holder.y - 14 : c.y;
+  drawCrown(cx, cy);
+
+  ctx.font = "bold 20px system-ui";
+  snap.state.players.forEach((p, i) => {
+    ctx.fillStyle = snap.colors[p.id];
+    ctx.textAlign = i === 0 ? "left" : "right";
+    ctx.fillText(`${p.name}${p.id === myId ? " (you)" : ""}: ${p.score}`, i === 0 ? 30 : W - 30, 30);
+  });
+  ctx.textAlign = "left";
+}
+
+function drawCrown(x, y) {
+  ctx.fillStyle = "#ffd21f";
+  ctx.beginPath();
+  ctx.moveTo(x - 14, y + 10); ctx.lineTo(x - 14, y - 6); ctx.lineTo(x - 7, y + 2);
+  ctx.lineTo(x, y - 10); ctx.lineTo(x + 7, y + 2); ctx.lineTo(x + 14, y - 6);
+  ctx.lineTo(x + 14, y + 10); ctx.closePath(); ctx.fill();
 }
 draw();

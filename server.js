@@ -23,7 +23,16 @@ const MAX_FALL = 1500;
 const COLORS = ["#ff3b6b", "#2fd3ff"];
 const SPAWN_X = [90, W - 90 - BASE];
 
+const CROWN_HOME = { x: 480, y: 230 };
+const CROWN_W = 28, CROWN_H = 20;
+const STEAL_COOLDOWN_TICKS = 30; // 1 second
+const RULE_COOLDOWN_MS = 10000;
+
 const state = { players: [], rules: [], tick: 0, tickRate: 30 };
+const crown = { x: CROWN_HOME.x, y: CROWN_HOME.y, holderId: null, lastTransferTick: -999 };
+const lastRuleAt = new Map(); // id -> ms of last submitted rule
+const pending = new Set();    // ids waiting for translate
+const hosts = new Set();      // ids that joined with ?host=1
 
 // Per-player server-only data, kept off the contract objects.
 const inputs = new Map();   // id -> { left, right, jump }
@@ -56,8 +65,87 @@ function addPlayer() {
 }
 
 function removePlayer(id) {
+  if (crown.holderId === id) dropCrownHome();
+  lastRuleAt.delete(id); pending.delete(id); hosts.delete(id);
   state.players = state.players.filter((p) => p.id !== id);
   inputs.delete(id); touching.delete(id); lastSize.delete(id); colors.delete(id);
+}
+
+function dropCrownHome() {
+  crown.holderId = null;
+  crown.x = CROWN_HOME.x; crown.y = CROWN_HOME.y;
+  for (const p of state.players) p.hasCrown = false;
+}
+
+function giveCrown(p) {
+  for (const q of state.players) q.hasCrown = q === p;
+  crown.holderId = p.id;
+  crown.lastTransferTick = state.tick;
+}
+
+function overlaps(a, b) {
+  const sa = BASE * a.size, sb = BASE * b.size;
+  return a.x < b.x + sb && a.x + sa > b.x && a.y < b.y + sb && a.y + sa > b.y;
+}
+
+function updateCrown() {
+  // Keep crown state consistent even if a rule edits hasCrown directly.
+  let holder = state.players.find((p) => p.id === crown.holderId && p.hasCrown);
+  if (!holder) {
+    const flagged = state.players.find((p) => p.hasCrown);
+    if (flagged) giveCrown(flagged);
+    else if (crown.holderId !== null) dropCrownHome();
+    holder = state.players.find((p) => p.id === crown.holderId);
+  }
+  if (!holder) {
+    for (const p of state.players) {
+      const s = BASE * p.size;
+      if (p.x < crown.x + CROWN_W / 2 && p.x + s > crown.x - CROWN_W / 2 &&
+          p.y < crown.y + CROWN_H / 2 && p.y + s > crown.y - CROWN_H / 2) { giveCrown(p); return; }
+    }
+    return;
+  }
+  if (state.tick - crown.lastTransferTick < STEAL_COOLDOWN_TICKS) return;
+  for (const p of state.players) {
+    if (p !== holder && overlaps(p, holder)) { giveCrown(p); return; }
+  }
+}
+
+function writers() {
+  if (!state.players.length) return [];
+  const low = Math.min(...state.players.map((p) => p.score));
+  const now = Date.now();
+  return state.players
+    .filter((p) => hosts.has(p.id) ||
+      (p.score === low && now - (lastRuleAt.get(p.id) || 0) >= RULE_COOLDOWN_MS))
+    .filter((p) => !pending.has(p.id))
+    .map((p) => p.id);
+}
+
+function landRule(rule, source, byName) {
+  try { addRule(state, rule); } catch (e) { console.error("addRule error:", e); return false; }
+  broadcast({ type: "rule", name: rule.name, summary: rule.summary, source, by: byName });
+  return true;
+}
+
+function submitRule(player, text) {
+  if (!writers().includes(player.id)) return;
+  text = String(text || "").slice(0, 200);
+  pending.add(player.id);
+  lastRuleAt.set(player.id, Date.now());
+  broadcast({ type: "writing", by: player.name });
+  // Never awaited by the game loop: the match keeps running.
+  Promise.resolve()
+    .then(() => translate(text))
+    .then((res) => {
+      if (res && res.ok && res.rule) landRule(res.rule, res.source, player.name);
+      else broadcast({ type: "ruleFailed", by: player.name, error: (res && res.error) || "Could not make that rule" });
+    })
+    .catch((e) => {
+      console.error("translate error:", e);
+      broadcast({ type: "ruleFailed", by: player.name, error: "Rule translator crashed" });
+    })
+    .finally(() => pending.delete(player.id));
 }
 
 function num(v, fallback) { return Number.isFinite(v) ? v : fallback; }
@@ -113,9 +201,17 @@ function tick() {
   const dt = 1 / 30;
   state.tick++;
   for (const p of state.players) movePlayer(p, dt);
+  updateCrown();
+  if (state.tick % 30 === 0) {
+    const holder = state.players.find((p) => p.id === crown.holderId);
+    if (holder) holder.score += 1;
+  }
   for (const p of state.players) safeRun("tick", p);
   broadcast({
     type: "state", state,
+    crown: { x: crown.x, y: crown.y, holderId: crown.holderId },
+    writers: writers(),
+    pending: [...pending],
     colors: Object.fromEntries(colors),
   });
 }
@@ -131,11 +227,13 @@ app.use(express.static("public"));
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server });
 
-wss.on("connection", (ws) => {
+wss.on("connection", (ws, req) => {
   let player = null;
+  const isHost = new URL(req.url, "http://x").searchParams.get("host") === "1";
   if (state.players.length < 2) {
     player = addPlayer();
     sockets.set(ws, player.id);
+    if (isHost) hosts.add(player.id);
   }
   ws.send(JSON.stringify({ type: "welcome", id: player ? player.id : null,
     world: { W, H, WALL, FLOOR, PLATFORMS, BASE } }));
@@ -145,6 +243,11 @@ wss.on("connection", (ws) => {
     try { msg = JSON.parse(raw); } catch { return; }
     if (msg.type === "input" && player) {
       inputs.set(player.id, { left: !!msg.left, right: !!msg.right, jump: !!msg.jump });
+    } else if (msg.type === "rule" && player) {
+      submitRule(player, msg.text);
+    } else if (msg.type === "prewritten" && isHost) {
+      const rule = PREWRITTEN[msg.index];
+      if (rule) landRule(rule, "prewritten", "Host");
     }
   });
 
@@ -155,7 +258,14 @@ wss.on("connection", (ws) => {
   ws.on("error", () => {});
 });
 
-setInterval(tick, 1000 / state.tickRate);
+// Fixed-rate loop that catches up on timer drift (Windows timers are coarse).
+let nextTick = performance.now();
+setInterval(() => {
+  const now = performance.now();
+  let n = 0;
+  while (now >= nextTick && n++ < 5) { tick(); nextTick += 1000 / 30; }
+  if (now - nextTick > 200) nextTick = now; // fell far behind: don't spiral
+}, 5);
 
 server.listen(PORT, () => {
   console.log(`Mutiny running:`);
