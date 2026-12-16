@@ -9,6 +9,17 @@
   <div id="stage">
     <canvas id="game" width="960" height="540"></canvas>
     <div id="status"></div>
+    <div id="rules"><h3>Active rules</h3><ol id="rulesList"></ol></div>
+    <div id="writing" hidden>Writing rule...</div>
+    <div id="banner" hidden>
+      <div id="bannerName"></div>
+      <div id="bannerSummary"></div>
+      <div id="bannerSource" hidden>prewritten</div>
+    </div>
+    <form id="ruleForm" hidden autocomplete="off">
+      <input id="ruleText" maxlength="200" placeholder="You're behind. Type a new rule and press Enter">
+      <button>Add rule</button>
+    </form>
   </div>
   <script type="module" src="game.js"></script>
 </body>

@@ -1,6 +1,9 @@
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
 const statusEl = document.getElementById("status");
+const $ = (id) => document.getElementById(id);
+const form = $("ruleForm"), ruleText = $("ruleText");
+let bannerTimer = null;
 
 let myId = null, world = null, snap = null;
 
@@ -13,9 +16,51 @@ ws.onmessage = (e) => {
     statusEl.textContent = myId ? "" : "Match full: spectating";
   } else if (msg.type === "state") {
     snap = msg;
+    updateHud();
+  } else if (msg.type === "writing") {
+    $("writing").textContent = `${msg.by} is writing a rule...`;
+    $("writing").hidden = false;
+  } else if (msg.type === "rule") {
+    $("writing").hidden = true;
+    showBanner(msg.name, msg.summary, msg.source === "prewritten");
+  } else if (msg.type === "ruleFailed") {
+    $("writing").hidden = true;
+    showBanner("Rule failed", msg.error, false);
   }
 };
 ws.onclose = () => { statusEl.textContent = "Disconnected. Refresh to rejoin."; };
+
+// ---- HUD ----
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`); }
+let lastRulesKey = "";
+function updateHud() {
+  const key = snap.state.rules.map((r) => r.name).join("\n");
+  if (key !== lastRulesKey) {
+    lastRulesKey = key;
+    $("rulesList").innerHTML = snap.state.rules.map((r) => `<li>${esc(r.name)}</li>`).join("") || "<li>None yet</li>";
+  }
+  const canWrite = myId !== null && snap.writers.includes(myId);
+  if (canWrite && form.hidden) form.hidden = false;
+  if (!canWrite && !form.hidden) { form.hidden = true; ruleText.blur(); }
+}
+function showBanner(name, summary, prewritten) {
+  $("bannerName").textContent = name;
+  $("bannerSummary").textContent = summary || "";
+  $("bannerSource").hidden = !prewritten;
+  $("banner").hidden = false;
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => { $("banner").hidden = true; }, 4000);
+}
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = ruleText.value.trim();
+  if (!text) return;
+  ws.send(JSON.stringify({ type: "rule", text }));
+  ruleText.value = "";
+  ruleText.blur();
+});
+// Typing must not move the player: release held keys when the box gets focus.
+ruleText.addEventListener("focus", () => { keys.left = keys.right = keys.jump = false; sendInput(); });
 
 // ---- Input ----
 const keys = { left: false, right: false, jump: false };
@@ -26,6 +71,7 @@ function sendInput() {
   if (ws.readyState === 1) ws.send(JSON.stringify({ type: "input", ...keys }));
 }
 function onKey(e, down) {
+  if (e.target === ruleText) return; // typing: ignore movement and host keys
   if (down && isHost && ["Digit1", "Digit2", "Digit3"].includes(e.code)) {
     ws.send(JSON.stringify({ type: "prewritten", index: Number(e.code.slice(5)) - 1 }));
     return;
