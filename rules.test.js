@@ -153,3 +153,83 @@ test("demo phrases preserve timing, roles and direction without a key", async t 
     assert.equal(fields.filter(v => v !== undefined).join(" "), expected, text);
   }
 });
+
+test("200 one-minute matches with five random rules each", () => {
+  let seed = 847;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const pick = values => values[Math.floor(random() * values.length)];
+  const bounds = { gravity: [.2, 3], speed: [.3, 3], jumpPower: [.3, 3], size: [.5, 2.5],
+    vx: [-1200, 1200], vy: [-1200, 1200] };
+  const ranges = Object.entries(bounds);
+  for (let match = 0; match < 200; match++) {
+    const s = game();
+    for (let i = 0; i < 5; i++) {
+      const type = pick(["gravity", "speed", "jumpPower", "size", "launch"]);
+      const target = pick(["self", "others", "everyone", "crownHolder"]);
+      const trigger = pick(["every", "jump", "touchWall"]);
+      const when = trigger === "every" ? { type: trigger, seconds: pick([.5, 1, 2, 5, 10]) } : { type: trigger };
+      const action = type === "launch" ? { type, target, vx: random()*2400-1200, vy: random()*2400-1200 } :
+        { type, target, amount: pick([-.3, -.2, .2, .3]) };
+      assert.ok(addRule(s, { ...heavy, when, if: pick(["always", "hasCrown", "noCrown"]), do: action }).ok);
+    }
+    for (s.tick = 1; s.tick <= 60 * s.tickRate; s.tick++) {
+      if (random() < .02) {
+        const holder = pick([1, 2, null]);
+        for (const p of s.players) p.hasCrown = p.id === holder;
+      }
+      for (const p of s.players) {
+        runRules("tick", p, s);
+        if (random() < .1) runRules(pick(["jump", "touchWall"]), p, s);
+      }
+      for (const p of s.players) {
+        for (const [key, [min, max]] of ranges) {
+          assert.ok(Number.isFinite(p[key]) && p[key] >= min && p[key] <= max);
+        }
+        assert.ok([p.id, p.x, p.y, p.score].every(Number.isFinite));
+      }
+    }
+  }
+});
+
+test("malformed inputs never enter the active list", () => {
+  const s = game();
+  for (const key of Object.keys(heavy)) {
+    const copy = { ...heavy };
+    delete copy[key];
+    assert.equal(addRule(s, copy).ok, false);
+  }
+  for (const value of [NaN, Infinity, -Infinity, null, undefined, "1"]) {
+    for (const rule of [
+      { ...heavy, when: { type: "every", seconds: value } },
+      { ...grow, do: { ...grow.do, amount: value } },
+      { ...wall, do: { ...wall.do, vy: value } }
+    ]) assert.equal(addRule(s, rule).ok, false);
+  }
+  assert.deepEqual(s.rules, []);
+});
+
+test("HTTP errors, malformed output and a six-second abort fall back", async t => {
+  const original = process.env.ANTHROPIC_API_KEY;
+  t.after(() => {
+    if (original === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = original;
+  });
+  const mock = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  process.env.ANTHROPIC_API_KEY = "test";
+  const check = async () => assert.deepEqual(await translate("walls throw you upwards"),
+    { ok: true, rule: wall, source: "prewritten", error: null });
+  await check();
+  mock.mock.mockImplementation(async () => Response.json({ stop_reason: "end_turn", content: [{ text: "{" }] }));
+  await check();
+  let aborted = false;
+  mock.mock.mockImplementation((url, { signal }) => new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, 7500);
+    signal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      aborted = true;
+      reject(signal.reason);
+    }, { once: true });
+  }));
+  await check();
+  assert.ok(aborted);
+});
