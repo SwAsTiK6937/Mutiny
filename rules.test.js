@@ -1,3 +1,4 @@
+import { createState, step } from "./physics.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PREWRITTEN, validateRule, addRule, runRules, translate } from "./rules.js";
@@ -6,7 +7,7 @@ const [heavy, wall, grow] = PREWRITTEN;
 function game() {
   const players = [1, 2].map(id => ({
     id, name: String(id), x: 0, y: 0, vx: 5, vy: 0, onGround: true,
-    hasCrown: id === 1, score: 0, gravity: 1, speed: 1, jumpPower: 1, size: 1
+    bounce: 0, frozenUntil: 0, isLast: false, hasCrown: id === 1, score: 0, gravity: 1, speed: 1, jumpPower: 1, size: 1
   }));
   return { players, rules: [], tick: 0, tickRate: 30 };
 }
@@ -68,40 +69,11 @@ test("only a valid sixth rule evicts and resets", () => {
   assert.deepEqual(s.players, game().players);
 });
 
-test("translation uses local presets without a key and validates API responses", async t => {
-  const original = process.env.ANTHROPIC_API_KEY;
-  t.after(() => {
-    if (original === undefined) delete process.env.ANTHROPIC_API_KEY;
-    else process.env.ANTHROPIC_API_KEY = original;
-  });
-  delete process.env.ANTHROPIC_API_KEY;
-  for (const [text, rule] of [["heavier crown", heavy], ["wall launches you", wall], ["everyone grows when someone jumps", grow]]) {
-    assert.deepEqual(await translate(text), { ok: true, rule, error: null, source: "prewritten" });
-  }
-  let reply = { ...wall, name: "Blast", do: { ...wall.do, vy: -5000 } };
-  const mock = t.mock.method(globalThis, "fetch", async () => Response.json({
-    stop_reason: "end_turn", content: [{ text: JSON.stringify({ rule: reply }) }]
-  }));
-  process.env.ANTHROPIC_API_KEY = "test";
-  const result = await translate("blast upward");
-  assert.equal(result.source, "ai");
-  assert.equal(result.rule.do.vy, -1200);
-  const request = JSON.parse(mock.mock.calls[0].arguments[1].body);
-  assert.equal(request.model, "claude-haiku-5-5");
-  assert.equal(request.output_config.format.type, "json_schema");
-  assert.deepEqual(JSON.parse(request.messages[0].content), { text: "blast upward" });
-  reply = { ...heavy, do: { ...heavy.do, amount: -20 } };
-  const clipped = await translate("loser " + "x".repeat(150));
-  assert.equal(clipped.rule.do.amount, -0.3);
-  assert.equal(clipped.rule.if, "noCrown");
-  const sent = JSON.parse(mock.mock.calls.at(-1).arguments[1].body);
-  assert.equal(JSON.parse(sent.messages[0].content).text.length, 120);
-  reply = null;
-  assert.equal((await translate("turn invisible")).ok, false);
-  reply = { ...heavy, do: { type: "score", target: "self", amount: 1000 } };
-  assert.equal((await translate("heavier crown")).source, "prewritten");
-  mock.mock.mockImplementation(async () => { throw new Error("timeout"); });
-  assert.equal((await translate("wall launches you")).source, "prewritten");
+test("translation stays local and limits input to 120 characters", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", () => { throw Error("unexpected network call"); });
+  assert.equal((await translate("x".repeat(120) + " slower")).ok, false);
+  assert.deepEqual(await translate("wall launches you"), { ok: true, rule: wall, error: null, source: "prewritten" });
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test("summary follows validated fields and absent crown targets do nothing", () => {
@@ -208,32 +180,6 @@ test("malformed inputs never enter the active list", () => {
   assert.deepEqual(s.rules, []);
 });
 
-test("HTTP errors, malformed output and a six-second abort fall back", async t => {
-  const original = process.env.ANTHROPIC_API_KEY;
-  t.after(() => {
-    if (original === undefined) delete process.env.ANTHROPIC_API_KEY;
-    else process.env.ANTHROPIC_API_KEY = original;
-  });
-  const mock = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
-  process.env.ANTHROPIC_API_KEY = "test";
-  const check = async () => assert.deepEqual(await translate("walls throw you upwards"),
-    { ok: true, rule: wall, source: "prewritten", error: null });
-  await check();
-  mock.mock.mockImplementation(async () => Response.json({ stop_reason: "end_turn", content: [{ text: "{" }] }));
-  await check();
-  let aborted = false;
-  mock.mock.mockImplementation((url, { signal }) => new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, 7500);
-    signal.addEventListener("abort", () => {
-      clearTimeout(timer);
-      aborted = true;
-      reject(signal.reason);
-    }, { once: true });
-  }));
-  await check();
-  assert.ok(aborted);
-});
-
 test("five offline demo phrases change the intended players in 20 fresh games each", async t => {
   const original = process.env.ANTHROPIC_API_KEY;
   delete process.env.ANTHROPIC_API_KEY;
@@ -259,4 +205,221 @@ test("five offline demo phrases change the intended players in 20 fresh games ea
       assert.deepEqual(s.players.map(p => p[key]), expected, text);
     }
   }
+});
+
+function install(s, event, type, target = "self", amount, condition = "always") {
+  const when = event === "every" ? { type: event, seconds: .5 } : { type: event };
+  const action = { type, target };
+  if (type === "launch") Object.assign(action, { vx: 300, vy: -600 });
+  else if (amount !== undefined) action.amount = amount;
+  const result = addRule(s, { ...heavy, when, if: condition, do: action });
+  assert.equal(result.ok, true, result.error ?? "");
+  assert.doesNotMatch(result.rule.summary, /undefined|NaN/);
+  return result.rule;
+}
+
+test("all five triggers and conditions filter the actor in 2 to 4 player matches", () => {
+  for (const count of [2, 3, 4]) {
+    for (const event of ["every", "land", "touchPlayer", "jump", "touchWall"]) {
+      for (const condition of ["always", "hasCrown", "noCrown", "isLast", "isAirborne"]) {
+        const s = createState(count);
+        const [p, q] = s.players;
+        const rule = install(s, event, "speed", "others", .25, condition);
+        assert.match(rule.summary, /each other player/);
+        const fire = () => runRules(event === "every" ? "tick" : event, p, s, q);
+        s.tick = 15;
+        p.hasCrown = condition === "noCrown";
+        if (condition !== "always") fire();
+        runRules(event === "jump" ? "land" : "jump", p, s);
+        assert.ok(s.players.every(x => x.speed === 1));
+        Object.assign(p, { isLast: true, onGround: false, hasCrown: condition === "hasCrown" });
+        fire();
+        assert.equal(p.speed, 1);
+        assert.ok(s.players.slice(1).every(x => x.speed === 1.25));
+      }
+    }
+  }
+});
+
+test("freeze cannot refresh during its two seconds or the three seconds after", () => {
+  const s = createState(2);
+  const [p, q] = s.players;
+  const rule = install(s, "land", "freeze", "self", 99);
+  assert.equal(rule.summary, "When a player lands, that player freezes for 2 seconds.");
+  runRules("land", p, s);
+  assert.equal(p.frozenUntil, 60);
+  for (s.tick = 1; s.tick < 150; s.tick++) {
+    runRules("land", p, s);
+    assert.ok(p.frozenUntil <= 60);
+  }
+  runRules("land", p, s);
+  assert.equal(p.frozenUntil, 210);
+  install(s, "jump", "freeze", "self", .5);
+  runRules("jump", q, s);
+  assert.equal(q.frozenUntil, 165);
+});
+
+test("swap locks both participants against either move and never chains", () => {
+  const s = createState(4);
+  const [a, b, c, d] = s.players;
+  install(s, "touchPlayer", "swap");
+  install(s, "land", "teleport", "everyone");
+  install(s, "jump", "dropCrown", "everyone");
+  runRules("touchPlayer", a, s);
+  runRules("touchPlayer", a, s, a);
+  assert.deepEqual(s.events, []);
+  runRules("touchPlayer", a, s, d);
+  assert.deepEqual(s.events, [{ type: "swap", playerId: a.id, otherId: d.id }]);
+  runRules("land", a, s);
+  assert.deepEqual(s.events.slice(1), [b, c].map(p => ({ type: "teleport", playerId: p.id })));
+  s.events.length = 0;
+  s.tick = 59;
+  runRules("touchPlayer", c, s, b);
+  runRules("land", a, s);
+  runRules("jump", b, s);
+  assert.deepEqual(s.events, []);
+  d.hasCrown = true;
+  s.tick++;
+  runRules("touchPlayer", c, s, b);
+  runRules("jump", b, s);
+  runRules("jump", a, s);
+  assert.deepEqual(s.events, [{ type: "swap", playerId: c.id, otherId: b.id }, { type: "dropCrown" }]);
+  assert.ok(d.hasCrown);
+});
+
+test("eviction preserves surviving stats in clamp order and cancels only owned freezes", () => {
+  const s = createState(3);
+  const [p, q] = s.players;
+  install(s, "jump", "bounce", "self", .9);
+  install(s, "land", "freeze", "self", 2);
+  install(s, "jump", "bounce", "self", .4);
+  install(s, "jump", "speed", "self", .3);
+  install(s, "touchWall", "freeze");
+  runRules("jump", p, s);
+  runRules("land", p, s);
+  runRules("touchWall", q, s);
+  assert.equal(p.bounce, 1);
+  addRule(s, wall);
+  assert.deepEqual([p.bounce, p.speed, p.frozenUntil], [.4, 1.3, 60]);
+  addRule(s, wall);
+  assert.deepEqual([p.frozenUntil, q.frozenUntil], [0, 30]);
+  addRule(s, wall);
+  assert.deepEqual([p.bounce, p.speed], [0, 1.3]);
+  addRule(s, wall);
+  assert.equal(p.speed, 1);
+});
+
+test("50 recipient effects across players and events per tick, independent per match", () => {
+  for (const count of [2, 3, 4]) {
+    const s = createState(count);
+    for (const event of ["jump", "land"]) install(s, event, "speed", "everyone", .01);
+    for (let tick = 1; tick <= 2; tick++) {
+      s.tick = tick;
+      for (let i = 0; i < 40; i++) runRules(i % 2 ? "jump" : "land", s.players[i % count], s);
+      const total = s.players.reduce((sum, p) => sum + p.speed - 1, 0);
+      assert.equal(Math.round(total * 100), 50 * tick);
+    }
+  }
+});
+
+test("invalid new action fields are rejected without mutating state", () => {
+  for (const action of [
+    { type: "freeze", amount: NaN }, { type: "freeze", amount: 0 },
+    { type: "bounce", amount: Infinity }, { type: "swap", amount: 1 },
+    { type: "teleport", x: 10 }, { type: "dropCrown", vx: 0 }
+  ]) {
+    const s = createState(2);
+    assert.equal(addRule(s, { ...heavy, do: { ...action, target: "self" } }).ok, false);
+    assert.deepEqual(s, createState(2));
+  }
+});
+
+test("random combinations with physics and injected land and contact events", () => {
+  let seed = 9381;
+  const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const pick = list => list[Math.floor(rand() * list.length)];
+  const effects = ["speed", "jumpPower", "gravity", "size", "bounce", "freeze", "launch", "swap", "teleport", "dropCrown"];
+  const seen = new Set();
+  for (const count of [2, 3, 4]) {
+    for (let match = 0; match < 20; match++) {
+      const s = createState(count);
+      const moves = new Map();
+      const add = () => {
+        const type = pick(effects);
+        seen.add(type);
+        const amount = type === "freeze" ? 3 : effects.indexOf(type) < 5 ? pick([-.4, .4]) : undefined;
+        install(s, pick(["every", "jump", "land", "touchWall", "touchPlayer"]), type,
+          pick(["self", "others", "everyone", "crownHolder"]), amount,
+          pick(["always", "hasCrown", "noCrown", "isLast", "isAirborne"]));
+      };
+      for (let i = 0; i < 5; i++) add();
+      for (let i = 0; i < 600; i++) {
+        if (i && i % 100 === 0) add();
+        const inputs = {};
+        const holder = pick(s.players);
+        for (const p of s.players) {
+          p.hasCrown = holder === p;
+          p.isLast = rand() < .3;
+          inputs[p.id] = { jump: rand() < .2, left: rand() < .5, right: rand() < .5 };
+        }
+        step(s, inputs, 1 / 30, (event, p) => runRules(event, p, s));
+        for (const p of s.players) {
+          if (rand() < .1) runRules("land", p, s);
+          if (rand() < .1) runRules("touchPlayer", p, s, pick(s.players.filter(q => q !== p)));
+          runRules("tick", p, s);
+        }
+        for (const p of s.players) {
+          assert.ok(p.bounce >= 0 && p.bounce <= 1 && p.frozenUntil <= s.tick + 60);
+          assert.ok([p.x, p.y, p.vx, p.vy, p.size, p.speed, p.gravity, p.jumpPower].every(Number.isFinite));
+        }
+        for (const e of s.events) {
+          if (e.type === "dropCrown") continue;
+          for (const id of e.type === "swap" ? [e.playerId, e.otherId] : [e.playerId]) {
+            assert.ok(s.players.some(p => p.id === id));
+            assert.ok(s.tick - (moves.get(id) ?? -60) >= 60);
+            moves.set(id, s.tick);
+          }
+        }
+        s.events.length = 0;
+      }
+    }
+  }
+  assert.equal(seen.size, effects.length);
+});
+
+test("a launch cannot satisfy an airborne condition on the same landing", () => {
+  const s = createState(2);
+  const [p] = s.players;
+  install(s, "land", "launch");
+  install(s, "land", "bounce", "self", .3, "isAirborne");
+  runRules("land", p, s);
+  assert.equal(p.onGround, false);
+  assert.equal(p.bounce, 0);
+});
+
+test("contact pair gets priority and everyone swaps only once", () => {
+  const s = createState(4);
+  install(s, "touchPlayer", "swap", "everyone");
+  runRules("touchPlayer", s.players[2], s, s.players[1]);
+  assert.deepEqual(s.events, [
+    { type: "swap", playerId: 3, otherId: 2 },
+    { type: "swap", playerId: 1, otherId: 4 }
+  ]);
+});
+
+test("surviving changes replay in order from each player's initial values", () => {
+  const s = createState(2);
+  const [p] = s.players;
+  p.speed = 1.5;
+  install(s, "jump", "speed", "self", 2);
+  install(s, "jump", "speed", "self", .5);
+  install(s, "jump", "speed", "self", -.2);
+  runRules("jump", p, s);
+  assert.equal(p.speed, 2.8);
+  for (let i = 0; i < 3; i++) addRule(s, heavy);
+  assert.equal(p.speed, 1.8);
+  addRule(s, heavy);
+  assert.equal(p.speed, 1.3);
+  addRule(s, heavy);
+  assert.equal(p.speed, 1.5);
 });

@@ -1,12 +1,12 @@
 # Mutiny rule contract
 
-## Current server integration
+## State and physics
 
-[server.js](server.js) imports `PREWRITTEN`, `addRule`, `runRules` and `translate` from [rules-stub.js](rules-stub.js). The full [rules.js](rules.js) engine is separate. The running server uses the stub's rule format and makes no paid API calls.
+[server.js](server.js) imports [physics.js](physics.js) and [rules.js](rules.js). The server currently provides two player slots. The rule engine supports two, three and four players.
 
-### State and players
+### `createState(playerCount = 0)`
 
-The server owns one shared state object and up to two players. Additional connections spectate.
+Returns a new state with the requested players in slot order. IDs start at 1. The server starts with zero players and adds them on connection.
 
 ```js
 const state = { players: [], rules: [], tick: 0, tickRate: 30 };
@@ -19,39 +19,21 @@ const player = {
 };
 ```
 
-IDs increase with each new player. The Blue slot starts at x = 838. Positions are top-left coordinates in pixels. Velocities are pixels per second, with negative `vy` pointing up.
+The first successful `addRule` or call to `runRules` initializes missing `state.events` to `[]` and player fields `bounce: 0`, `frozenUntil: 0` and `isLast: false`. The server owns `isLast`. A player is frozen while `state.tick < player.frozenUntil`. The deadline is an absolute tick number.
 
-| Multiplier | Server value at 1 |
-| --- | --- |
-| `gravity` | 1800 px/s² downward |
-| `speed` | 320 px/s target running speed |
-| `jumpPower` | Initial jump velocity of −720 px/s |
-| `size` | 32 px square, resized around the feet |
+Positions are top-left coordinates in pixels. Velocities are pixels per second with negative y upward. Red and Blue spawn at x = 90 and 838. Additional physics slots use the first spawn. Base size is 32 pixels square, running speed 300 px/s, gravity 1800 px/s² and jump velocity −700 px/s.
 
-Before movement the server replaces nonfinite multipliers with 1 and nonfinite velocities with 0. It enforces a minimum size of 0.2 and caps falling speed at 1500 px/s during gravity integration. The engine limits below apply separately.
+### `step(state, inputs, dt, onEvent)`
 
-The server tracks crown position, holder ID and transfer timing outside `state`. It mirrors ownership in `player.hasCrown`. The state broadcast sends `crown`, `writers`, `pending` and `colors` alongside `state`.
+Mutates state in place. Pass elapsed seconds as `dt` (normally `1 / 30`). Inputs are a Map or object keyed by player ID with `{ left, right, jump }` values. Missing input means no buttons held. The optional callback defaults to a no-op.
 
-### Tick order
+1. Increment `state.tick` once and move players in array order. Fit each player to the arena, apply horizontal acceleration, jump, gravity and collisions. A grounded jump calls `onEvent("jump", player)` after clearing `onGround` and before adding gravity. New side-wall contact calls `onEvent("touchWall", player)` after collision handling.
+2. At the end of the step, `settle(state)` refits all players, clamps multipliers and both velocities, and resizes around the feet.
+3. Outside `step`, the server updates crown ownership, awards the holder one point every 30 ticks, calls `runRules("tick", player, state)` once per player, settles again and broadcasts.
 
-At 30 Hz the server calls `runRules(event, player, state)` synchronously.
+**Integration boundary.** The engine accepts `land` and `touchPlayer` directly. Current physics emits only `jump` and `touchWall` and does not apply bounce or freeze. Current server code does not set `isLast`, forward a collision partner or process the event queue. Callers must supply these inputs and consume the outputs for those effects to work in a live match.
 
-1. Increment `state.tick` and move each player in order. Fire `"jump"` after a grounded jump sets velocity and clears `onGround`, before gravity. Fire `"touchWall"` after movement on the first tick of side-wall contact.
-2. Update crown pickup or transfer. Stealing requires overlap and at least 30 ticks since the last transfer. Every 30th tick, award the current holder one point.
-3. Fire `"tick"` once per player, then broadcast. Movement events therefore see crown ownership before that tick's crown update.
-
-### Submission and live stub behavior
-
-Players tied for lowest score can submit text once every 10 seconds. Hosts bypass score and cooldown checks. Each player can have one pending translation. The server truncates text to 200 UTF-16 code units, starts the cooldown on submission, broadcasts `writing` and continues ticking while translation runs.
-
-- The stub's `translate(text)` waits about 800 ms. Empty trimmed input fails with `"Empty rule"`. Other input yields Low Gravity with the first 40 trimmed code units as its name. Both paths use source `"prewritten"`.
-- A host can select `PREWRITTEN[index]` directly, bypassing translation and writer checks. In order, the presets set gravity to 0.4 on tick, vertical velocity to −1100 on wall contact, or size to 1.6 on tick.
-- Stub rules have `{ name, summary, on, set }`. Stub `addRule` appends without validation or a rule cap. Stub `runRules` copies each matching rule's `set` fields onto the triggering player in insertion order.
-- Translation requires both `res.ok` and `res.rule` to proceed. Failure broadcasts `ruleFailed`. For successful translations and host presets, the server calls `addRule(state, rule)`, then broadcasts the submitted name, summary, source and author unless the call throws. It ignores the return value of `addRule`.
-
-## Current rules.js exports
-
-The full engine accepts the same state and player objects. Its rule objects differ from the live stub's.
+## Rule format and exports
 
 ```js
 {
@@ -64,24 +46,24 @@ The full engine accepts the same state and player objects. Its rule objects diff
 ```
 
 - `PREWRITTEN` contains Heavy Crown, Wall Rocket and Growth Spurt in that order.
-- `validateRule(rule)` returns `{ ok, rule, error }`. Success returns a normalized rule and null error. Failure returns a null rule and an error string. Both name and summary must be nonblank strings. Validation regenerates the summary from the normalized fields. It rejects unknown fields, unsupported values, missing fields and nonfinite numbers.
-- `addRule(state, rule)` returns the validation result. Invalid input leaves state unchanged. Valid rules append in order. Only the newest five remain. Eviction resets all four multipliers to 1 for every player.
-- `runRules(event, player, state)` applies matching rules in insertion order directly to players. Effects do not dispatch further events.
-- `translate(text)` returns a Promise resolving to `{ ok, rule, source, error }`. Check `ok` before using the rule.
+- `validateRule(rule)` returns `{ ok, rule, error }`. It requires nonblank name and summary strings, regenerates the summary from normalized fields, and rejects unsupported values, unexpected fields, missing required fields and nonfinite numbers. Failure returns a null rule and an error string.
+- `addRule(state, rule)` validates first and returns the same result shape. Failure leaves state unchanged. Only the newest five valid rules remain.
+- `runRules(event, player, state, other)` runs synchronously in rule insertion order. Supply `other` only for `"touchPlayer"`, as a distinct player object from `state.players`.
+- `translate(text)` returns a Promise of `{ ok, rule, source, error }`. Translation uses the existing local keyword templates with source `"prewritten"` and no network calls. It trims and limits input to 120 code points. The server rejects blank or over-120-character submissions before translating. New actions can be submitted directly to the engine as rule objects.
 
-### Triggers, conditions and targets
+## Triggers, conditions and targets
 
-| Field | Accepted values and behavior |
-| --- | --- |
-| `when.type` | `"jump"` and `"touchWall"` match server events directly. Only `"every"` takes and requires `seconds`. It matches `"tick"` when `state.tick % (seconds * state.tickRate) === 0`, without rounding or an insertion-time offset. |
-| `if` | `"always"`, `"hasCrown"` or `"noCrown"`, evaluated on the triggering player before selecting recipients. |
-| `do.target` | `"self"` matches the triggering ID, `"others"` matches different IDs, `"everyone"` matches all players and `"crownHolder"` matches players with `hasCrown`. No holder means no recipient for that target. |
+- `when.type` accepts `"jump"`, `"touchWall"`, `"land"`, `"touchPlayer"` or `"every"`. Only `"every"` requires and accepts `seconds`, clamped to 0.5–10. It fires on `"tick"` when `state.tick % (seconds * state.tickRate) === 0`, without rounding or an insertion-time offset.
+- `if` checks the triggering player. Use `"always"`, `"hasCrown"`, `"noCrown"`, `"isLast"` (server flag) or `"isAirborne"` (off the ground at event entry). An earlier launch cannot change the airborne check for the same event.
+- `do.target` selects `"self"`, `"others"` (all IDs except the trigger), `"everyone"` or `"crownHolder"` (no recipient when unheld). A collision partner does not narrow `"others"`.
 
-With two players, an `"every"` rule with `"always"` and `"everyone"` applies twice to each player per interval. Use `"self"` for one application per player.
+Timed rules run once per eligible triggering player. With four players, `"always"` and `"everyone"` can apply a stat change four times to each player per interval. Use `"self"` to apply it once each.
 
-### Engine limits
+## Effects and limits
 
-Validation clamps `seconds` to 0.5–10. Multiplier actions require a signed `amount`. Validation clamps it to the full span of the multiplier range in either direction. Each application adds it to the current multiplier and clamps the result.
+Each match allows **50 applied effects per tick** across all calls, players and triggers. Each recipient change or queued request counts once. Blocked requests do not count. Effects never dispatch other rules.
+
+For these actions, add a finite signed `do.amount` and clamp the result after each application.
 
 | `do.type` | Allowed amount | Result |
 | --- | --- | --- |
@@ -89,26 +71,11 @@ Validation clamps `seconds` to 0.5–10. Multiplier actions require a signed `am
 | `"speed"` | −2.7 to 2.7 | 0.3–3 |
 | `"jumpPower"` | −2.7 to 2.7 | 0.3–3 |
 | `"size"` | −2 to 2 | 0.5–2.5 |
+| `"bounce"` | −1 to 1 | 0–1 |
 
-`"launch"` requires `vx` and `vy` in place of `amount`. It sets both velocities, each clamped to −1200 through 1200 px/s, and sets `onGround` to false.
-
-### Translation in rules.js
-
-The engine trims text and keeps 120 Unicode code points. It rejects empty input and certain unsupported requests before translation. Local keyword templates use source `"prewritten"` and reject unmatched input. “Loser” maps to `"noCrown"`, independent of the server's score-based writer selection.
-
-The separate engine still contains an optional Anthropic path when `ANTHROPIC_API_KEY` is set. It validates structured output and limits nonzero multiplier change magnitudes to 0.1–0.3 for timed rules and 0.2–0.5 for movement events. Accepted responses and explicit null-rule refusals use source `"ai"`. A missing key, request failure, six-second timeout or invalid rule falls back to local templates.
-
-## Planned
-
-| Field | Additions |
-| --- | --- |
-| `when` | `"land"`, `"touchPlayer"` |
-| `if` | `"isLast"`, `"isAirborne"` |
-| `do` | `"bounce"`, `"freeze"`, `"teleport"`, `"swap"`, `"dropCrown"` |
-| `player` | `bounce: 0`, `frozenUntil: 0` (a tick number), `isLast: false` (set by the server) |
-| `state` | `events: []` |
-
-Rules push the following objects into `state.events`. The server carries them out and clears the list each tick.
+- `"launch"` takes `vx` and `vy` instead of `amount`. It sets each velocity within ±1200 px/s and clears `onGround`.
+- `"freeze"` takes a positive `amount` in seconds (default 1, maximum 2), rounded up to whole ticks. It sets `frozenUntil`. A freeze cannot be extended or reapplied until three seconds after it ends.
+- `"teleport"`, `"swap"` and `"dropCrown"` take only `type` and `target`. Rules push requests into `state.events` without changing coordinates or crown ownership. The server is responsible for carrying them out and clearing the list each tick.
 
 ```js
 { type: "teleport", playerId }
@@ -116,5 +83,12 @@ Rules push the following objects into `state.events`. The server carries them ou
 { type: "dropCrown" }
 ```
 
-- `runRules(event, player, state, other)` receives `other` only for `"touchPlayer"`.
+Teleport and swap share a two-second cooldown per player starting at enqueue time. A swap requires two available players and locks both. On contact, the two participants have priority and can swap only with each other. Otherwise the partner is the first available different player in array order. A crown drop requires the holder among the targets and queues at most once per tick.
+
+### Eviction
+
+When the oldest rule drops out, the engine restores each player's initial stats plus the surviving rules' changes in their original application order, including clamps and bounce. It keeps bounded snapshots for the possible oldest rules. An active freeze from the evicted rule ends immediately and starts three seconds of immunity. Other freezes continue. One-time launches and issued event requests are not rewound. Movement cooldowns still apply.
+
+## Planned
+
 - `translate` will return source `"parser"`.
