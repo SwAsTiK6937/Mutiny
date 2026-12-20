@@ -2,7 +2,7 @@
 
 ## State and physics
 
-[server.js](server.js) imports [physics.js](physics.js) and [rules.js](rules.js). The server currently provides two player slots. The rule engine supports two, three and four players.
+[server.js](server.js) imports [physics.js](physics.js) and [rules.js](rules.js). Each private room has its own state with up to four player slots. The rule engine supports two, three and four players.
 
 ### `createState(playerCount = 0)`
 
@@ -21,7 +21,7 @@ const player = {
 
 The first successful `addRule` or call to `runRules` initializes missing `state.events` to `[]` and player fields `bounce: 0`, `frozenUntil: 0` and `isLast: false`. The server owns `isLast`. A player is frozen while `state.tick < player.frozenUntil`. The deadline is an absolute tick number.
 
-Positions are top-left coordinates in pixels. Velocities are pixels per second with negative y upward. Red and Blue spawn at x = 90 and 838. Additional physics slots use the first spawn. Base size is 32 pixels square, running speed 300 px/s, gravity 1800 px/s² and jump velocity −700 px/s.
+Positions are top-left coordinates in pixels. Velocities are pixels per second with negative y upward. Red and Blue spawn on the floor at x = 90 and 838. Green and Orange spawn on the side platforms at x = 254 and 674, y = 348. Base size is 32 pixels square, running speed 300 px/s, gravity 1800 px/s² and jump velocity −700 px/s.
 
 ### `step(state, inputs, dt, onEvent)`
 
@@ -49,7 +49,7 @@ Mutates state in place. Pass elapsed seconds as `dt` (normally `1 / 30`). Inputs
 - `validateRule(rule)` returns `{ ok, rule, error }`. It requires nonblank name and summary strings, regenerates the summary from normalized fields, and rejects unsupported values, unexpected fields, missing required fields and nonfinite numbers. Failure returns a null rule and an error string.
 - `addRule(state, rule)` validates first and returns the same result shape. Failure leaves state unchanged. Only the newest five valid rules remain.
 - `runRules(event, player, state, other)` runs synchronously in rule insertion order. Supply `other` only for `"touchPlayer"`, as a distinct player object from `state.players`.
-- `translate(text)` returns a Promise of `{ ok, rule, source, error }`. Translation uses the existing local keyword templates with source `"prewritten"` and no network calls. It trims and limits input to 120 code points. The server rejects blank or over-120-character submissions before translating. New actions can be submitted directly to the engine as rule objects.
+- `translate(text)` returns a Promise of `{ ok, rule, source, error }` with source `"parser"`. It trims and limits input to 120 code points, runs the local parser in [parser.js](parser.js) (no network, no key) and passes the result through `validateRule`. Failure returns a null rule and a specific error (see [Parser](#parser)). The server rejects blank or over-120-character submissions before translating. Host presets (keys 1–3) are broadcast with source `"prewritten"`; the game shows the source under each new rule.
 
 ## Triggers, conditions and targets
 
@@ -89,6 +89,64 @@ Teleport and swap share a two-second cooldown per player starting at enqueue tim
 
 When the oldest rule drops out, the engine restores each player's initial stats plus the surviving rules' changes in their original application order, including clamps and bounce. It keeps bounded snapshots for the possible oldest rules. An active freeze from the evicted rule ends immediately and starts three seconds of immunity. Other freezes continue. One-time launches and issued event requests are not rewound. Movement cooldowns still apply.
 
-## Planned
+## Parser
 
-- `translate` will return source `"parser"`.
+[parser.js](parser.js) exports `parse(text)`, which returns `{ ok: true, rule }` or `{ ok: false, error }`. It reads one sentence in English, Hinglish or a mix and finds five parts: trigger, condition, target, effect and direction. It never fills a missing part with a guess. It asks instead.
+
+**Normalizing.** Lowercase, accents and apostrophes removed, punctuation and hyphens become spaces, "2s" becomes "2 s". Number words become digits (one–ten, ek, teen, chaar, paanch, das, aadha = 0.5, dedh = 1.5; "do" = 2 only before a time unit). Each unknown word of three or more letters is corrected to the nearest keyword within one edit (two for words of eight or more letters), counting adjacent swaps, so "crwon", "heavyer", "evry" and "jmups" work. Common English and Hindi words are never corrected.
+
+**What it recognizes.** Each phrase is claimed once, so "jump higher" is an effect and not also the jump trigger, and "drops the crown" is not also the crown holder.
+
+| Part | Examples |
+| --- | --- |
+| `every` | every 2 seconds, each second, every half second, har 2 second, twice a second, constantly (1 s) |
+| `jump` | jump, jumping, hop, leap, kood |
+| `land` | land, landing, touch the ground, zameen |
+| `touchWall` | wall, touch a wall, hit the wall, deewar |
+| `touchPlayer` | touch another player, bump into someone, collide, each other, takra |
+| `hasCrown` | crown holder, whoever has the crown, king, queen, leader, captain, champion, raja, crown wala |
+| `noCrown` | players without the crown, no crown, bina crown |
+| `isLast` | loser, last place, the player in last place, sabse peeche |
+| `isAirborne` | in the air, midair, airborne, while jumping, hawa me |
+| `self` | you, they, them, he, she, me, khud ko, usko |
+| `everyone` | everyone, everybody, all players, sab, sabko, sabhi |
+| `others` | everyone else, the others, opponents, the rest, baaki sab, dusre |
+| `gravity` | heavier, more gravity, falls faster, bhaari / lighter, floaty, low gravity, halka |
+| `speed` | faster, quicker, speed up, tez / slower, sluggish, dheere |
+| `jumpPower` | jump higher, super jump / jump lower, can barely jump |
+| `size` | bigger, grow, bada / smaller, shrink, chhota; huge and tiny count as strong |
+| `bounce` | bouncy, bouncier, springy / bounce less, sticky |
+| `launch` | launch, throw, fling, blast, rocket, push, yeet, uda, phenk + up, down, left, right (upar, neeche, baaye, daaye); two directions combine |
+| `freeze` | freeze, stun, stop, can't move, ruk; "for N seconds" sets the length |
+| `teleport` | teleport, warp, blink, gayab |
+| `swap` | swap, switch places, trade places, jagah badal |
+| `dropCrown` | drops the crown, loses the crown, the crown falls |
+
+**Who is affected.** On a timed rule, a named role becomes the condition and the target is `self`, because a timer runs once per matching player ("every 2 seconds the king shrinks" is `every 2 hasCrown size self`; "everyone" also maps to `self`). "Everyone else" on a timed rule needs a role to be "else" from. On an event rule, the role right before the trigger verb is the condition ("when the king jumps", "jo bhi jump kare"). A pronoun such as "he" after a named role refers to that role, and a role at the start of the sentence is both the condition and the target when the trigger comes after the effect ("the leader jumps higher when touching a wall"). Other mentions are the target: the crown holder becomes `crownHolder`, or `self` when the condition is already `hasCrown`.
+
+**Amounts.** Stats change by ±0.2, ±0.5 when strong ("a lot", "much", "bahut", huge, tiny, barely) or ±0.1 when weak ("slightly", "a bit", "thoda"); "by 0.3" or "by 30%" sets it exactly. Launch speed is 800 px/s per direction, 1200 strong, 400 weak. Freeze lasts 1 second, 2 strong, 0.5 weak, or "for N seconds" up to 2. Names join a context and an effect, for example "Crown Heavyweight" or "Wall Launch".
+
+**Errors**, checked in this order. Each starts with the text shown.
+
+| Missing or wrong | Error starts with |
+| --- | --- |
+| Nothing typed | `Type a rule first.` |
+| Points, score, health or kills | `Rules can't change scores or points.` |
+| No effect | `What should happen?` |
+| Two kinds of effect | `One change per rule: pick …` |
+| A stat with no direction ("gravity changes") | `Should gravity go up or down?` |
+| Launch with no direction, or sideways / away / back | `Which way should they launch: up, down, left or right?` |
+| "for N seconds" on anything but freeze | `Only freezes can last a set time.` |
+| Freeze over 2 seconds | `Freezes can last at most 2 seconds.` |
+| "every few seconds" | `How many seconds?` |
+| Timer outside 0.5–10 seconds, including minutes | `Timers can be 0.5 to 10 seconds.` |
+| No trigger | `When should this happen?` |
+| Two triggers | `Pick one moment: …` |
+| Two conditions (crown holder and loser, say) | `A rule can check only one thing about a player: …` |
+| No target, or only "someone" | `Who should this affect?` |
+| "Everyone else" on a timed rule with no role | `Everyone else than whom?` |
+| A target that is not a valid target (the loser, players without the crown) | `Rules can only affect you, everyone, everyone else or the crown holder.` |
+
+**Testing.** [translate.cases.js](translate.cases.js) holds 100 sentences with expected rules: 70 development sentences the parser was built against, and 30 held-out sentences written at the same time and never tuned against. `npm test` requires all development sentences to pass and reports held-out accuracy without failing. `npm run accuracy` prints both scores and every miss.
+
+The parser accepts every trigger, condition and effect above, but the live game still only runs what the [integration boundary](#stepstate-inputs-dt-onevent) allows. Rules with `land`, `touchPlayer`, `isLast`, bounce, freeze, teleport, swap or dropCrown are accepted, and nothing happens in a match yet.

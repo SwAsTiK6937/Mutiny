@@ -1,1 +1,1 @@
-{"name":"mutiny","private":true,"type":"module","scripts":{"start":"node server.js","test":"node --test"},"dependencies":{"dotenv":"^16.0.0","express":"^4.0.0","ws":"^8.0.0"}}
+{"name":"mutiny","private":true,"type":"module","scripts":{"start":"node server.js","test":"node --test","accuracy":"node accuracy.js"},"dependencies":{"express":"^4.0.0","ws":"^8.0.0"}}

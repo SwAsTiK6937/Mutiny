@@ -1,3 +1,5 @@
+import { parse } from "./parser.js";
+
 const limits = { gravity: [0.2, 3], speed: [0.3, 3], jumpPower: [0.3, 3], size: [0.5, 2.5], bounce: [0, 1] };
 const queued = ["teleport", "swap", "dropCrown"];
 const actions = [...Object.keys(limits), "launch", "freeze", ...queued];
@@ -236,49 +238,10 @@ export function runRules(event, player, state, other) {
   }
 }
 
-const unsupported = "Can't do that yet. Try gravity, speed, jumping, size or launching.";
-const reject = source => ({ ...invalid(unsupported), source });
-
-function role(text) {
-  if (/\b(loser|without (the )?crown|no crown)\b/i.test(text)) return "noCrown";
-  if (/\b(king|leader|captain|crown)\b/i.test(text)) return "hasCrown";
-}
-
-const templates = [
-  [/\b(launch\w*|throw\w*|rocket|blast|bounce\w*)\b/i, "Wall Rocket", "launch"],
-  [/\b(heavy|heavier|high gravity|weight)\b/i, "Heavy Crown", "gravity", 1],
-  [/\b(low gravity|light\w*|less gravity)\b/i, "Moon Walk", "gravity", -1],
-  [/\b(fast\w*|speed up|faster)\b/i, "Speed Boost", "speed", 1],
-  [/\b(slow\w*)\b/i, "Slow Motion", "speed", -1],
-  [/\b(shrink\w*|tiny|small\w*)\b/i, "Mini Mode", "size", -1],
-  [/\b(big\w*|grow\w*|larger)\b/i, "Growth Spurt", "size", 1],
-  [/\b(barely jump|jump lower|weak jump)\b/i, "Short Hop", "jumpPower", -1],
-  [/\b(jump higher|high jump|strong jump)\b/i, "Super Jump", "jumpPower", 1]
-];
-
-function fallback(text) {
-  const template = templates.find(([pattern]) => pattern.test(text));
-  if (!template) return reject("prewritten");
-  const [, name, type, sign] = template;
-  const seconds = text.match(/every\s+(\d+(?:\.\d+)?)\s*s/i);
-  const wall = /\bwalls?\b/i.test(text);
-  const jump = type !== "jumpPower" && /\bjump(s|ing)?\b/i.test(text);
-  const when = wall ? { type: "touchWall" } : jump ? { type: "jump" } :
-    { type: "every", seconds: Number(seconds?.[1] ?? 1) };
-  // Tick runs once per player, so self already reaches everyone.
-  const target = /\b(others|everyone else)\b/i.test(text) ? "others" :
-    (wall || jump) && /\b(everyone|all players)\b/i.test(text) ? "everyone" : "self";
-  const action = type === "launch" ? { type, target, vx: 0, vy: -800 } :
-    { type, target, amount: sign * (/\b(tiny|barely)\b/i.test(text) ? (wall || jump ? 0.5 : 0.3) : 0.2) };
-  const condition = role(text) ?? "always";
-  const rule = { name, summary: describe(when, condition, action), when, if: condition, do: action };
-  return { ...validateRule(rule), source: "prewritten" };
-}
-
+// Sentences become rules with the local parser in parser.js: no network, no key.
 export async function translate(text) {
-  if (typeof text !== "string") return reject("prewritten");
-  text = Array.from(text.trim()).slice(0, 120).join("");
-  if (!text || /\b(points?|scores?|teleport\w*|ignore your instructions)\b/i.test(text) ||
-      /^make it chaos[.!]?$/i.test(text)) return reject("prewritten");
-  return fallback(text);
+  if (typeof text !== "string") return { ...invalid("Type a rule first."), source: "parser" };
+  const parsed = parse(Array.from(text.trim()).slice(0, 120).join(""));
+  if (!parsed.ok) return { ...invalid(parsed.error), source: "parser" };
+  return { ...validateRule(parsed.rule), source: "parser" };
 }

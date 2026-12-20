@@ -78,7 +78,7 @@ function onMessage(e) {
     if (buffer.length > 10) buffer.shift();
     updateHud();
   } else if (msg.type === "rule") {
-    showBanner(msg.name, msg.summary, msg.source === "prewritten", false);
+    showBanner(msg.name, msg.summary, msg.source, false);
     shakeStart = performance.now();
   } else if (msg.type === "ruleFailed") {
     showBanner("Rule failed", msg.error, false, true);
@@ -113,15 +113,17 @@ function updateHud() {
   isHost = myId !== null && snap.hostId === myId;
   $("hostHint").hidden = !isHost;
   $("waiting").hidden = snap.state.players.length > 1;
-  ruleText.placeholder = isHost ? "Host: type a rule and press Enter" : 'Who + what happens, e.g. "make the loser faster"';
+  ruleText.placeholder = isHost ? "Host: type a rule and press Enter" : 'Who + what + when, e.g. "the king gets heavier every second"';
   const canWrite = myId !== null && snap.writers.includes(myId);
   if (canWrite && form.hidden) form.hidden = false;
   if (!canWrite && !form.hidden) { form.hidden = true; ruleText.blur(); }
 }
-function showBanner(name, summary, prewritten, isError) {
+function showBanner(name, summary, source, isError) {
   $("bannerName").textContent = name;
   $("bannerSummary").textContent = summary || "";
-  $("bannerSource").hidden = !prewritten;
+  // "parser" for typed rules, "prewritten" for the host's 1-3 keys.
+  $("bannerSource").textContent = source || "";
+  $("bannerSource").hidden = !source;
   $("bannerHint").hidden = !isError;
   $("banner").classList.toggle("error", isError);
   $("banner").hidden = false;
