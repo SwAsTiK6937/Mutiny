@@ -2,7 +2,7 @@
 
 ## State and physics
 
-[server.js](server.js) imports [physics.js](physics.js) and [rules.js](rules.js). Each private room has its own state with up to four player slots. The rule engine supports two, three and four players.
+[server.js](server.js) owns rooms and connections and calls `tickMatch` in [match.js](match.js) 30 times a second; match.js uses [physics.js](physics.js) and [rules.js](rules.js). Each private room has its own state with up to four player slots. Every trigger, condition and effect below works in a live match with two, three or four players.
 
 ### `createState(playerCount = 0)`
 
@@ -19,7 +19,7 @@ const player = {
 };
 ```
 
-The first successful `addRule` or call to `runRules` initializes missing `state.events` to `[]` and player fields `bounce: 0`, `frozenUntil: 0` and `isLast: false`. The server owns `isLast`. A player is frozen while `state.tick < player.frozenUntil`. The deadline is an absolute tick number.
+The first successful `addRule` or call to `runRules` initializes missing `state.events` to `[]` and player fields `bounce: 0`, `frozenUntil: 0` and `isLast: false`. The match sets `isLast` on every player each tick (see below). A player is frozen while `state.tick < player.frozenUntil`. The deadline is an absolute tick number.
 
 Positions are top-left coordinates in pixels. Velocities are pixels per second with negative y upward. Red and Blue spawn on the floor at x = 90 and 838. Green and Orange spawn on the side platforms at x = 254 and 674, y = 348. Base size is 32 pixels square, running speed 300 px/s, gravity 1800 px/s² and jump velocity −700 px/s.
 
@@ -27,11 +27,35 @@ Positions are top-left coordinates in pixels. Velocities are pixels per second w
 
 Mutates state in place. Pass elapsed seconds as `dt` (normally `1 / 30`). Inputs are a Map or object keyed by player ID with `{ left, right, jump }` values. Missing input means no buttons held. The optional callback defaults to a no-op.
 
-1. Increment `state.tick` once and move players in array order. Fit each player to the arena, apply horizontal acceleration, jump, gravity and collisions. A grounded jump calls `onEvent("jump", player)` after clearing `onGround` and before adding gravity. New side-wall contact calls `onEvent("touchWall", player)` after collision handling.
-2. At the end of the step, `settle(state)` refits all players, clamps multipliers and both velocities, and resizes around the feet.
-3. Outside `step`, the server updates crown ownership, awards the holder one point every 30 ticks, calls `runRules("tick", player, state)` once per player, settles again and broadcasts.
+1. Increment `state.tick` once and move players in array order. Fit each player to the arena, apply horizontal acceleration, jump, gravity and collisions. A grounded jump calls `onEvent("jump", player)` after clearing `onGround` and before adding gravity. Reaching the floor or a platform from the air calls `onEvent("land", player)` once; standing still never does. New side-wall contact calls `onEvent("touchWall", player)` after collision handling.
+2. `settle(state)` refits all players, clamps multipliers and both velocities, and resizes around the feet.
+3. Each pair of players that starts overlapping this step calls `onEvent("touchPlayer", a, b)` and then `onEvent("touchPlayer", b, a)`, with `a` earlier in `state.players`. A pair fires again only after it has stopped overlapping. Players pass through each other; touching means overlapping, not sharing an edge. If any pair fired, players are settled again.
 
-**Integration boundary.** The engine accepts `land` and `touchPlayer` directly. Current physics emits only `jump` and `touchWall` and does not apply bounce or freeze. Current server code does not set `isLast`, forward a collision partner or process the event queue. Callers must supply these inputs and consume the outputs for those effects to work in a live match.
+**Bounce.** On the floor, a platform, the ceiling or a side wall, the speed into the surface becomes `bounce` times that speed back out. A rebound slower than 120 px/s (`MIN_BOUNCE`) stops instead, so bouncing always settles. A landing that rebounds still counts as grounded for that tick: it fires `land`, and a held jump jumps on the next tick. Each bounce off the ground is a new landing.
+
+**Freeze.** While `state.tick < player.frozenUntil` the player ignores input: no running (`vx` is held at 0) and no jumping. Gravity still applies, so a player frozen in mid-air falls.
+
+### `tickMatch(room)` in match.js
+
+`room` is `{ state, crown, inputs }`. Each tick, in order:
+
+1. `markLast`: every player on the lowest score gets `isLast: true`, others `false`. Ties count, so at the start everyone is last.
+2. `step`, with each event running `runRules(event, player, state, other)` as it happens (`other` only for `touchPlayer`).
+3. A dropped crown falls (see below), then crown pickup and stealing.
+4. The holder scores one point every 30 ticks, then `markLast` runs again.
+5. `runRules("tick", player, state)` once per player.
+6. `carryOutEvents` runs every request in `state.events` in order, then empties the list.
+7. `settle(state)`.
+
+It returns the tick's visual effects, which the server sends as `fx` in that tick's `state` message: `{ type: "teleport" | "swap" | "dropCrown", ids, at }`, where `at` holds the centre points to flash. The `crown` in each `state` message also carries `dropped` and `falling`.
+
+**Carrying out requests.**
+
+- `teleport` moves the player to a random spot standing fully on the floor or a platform, inside the arena, overlapping no platform and keeping a 4 px gap from every other player. It prefers spots at least 200 px from where the player was. It stops the player (`vx = vy = 0`, on the ground). With no free spot, nothing happens.
+- `swap` puts each player's feet where the other's feet were, so sizes never sink into the floor. Velocities stay; `onGround` is exchanged.
+- `dropCrown` takes the crown from its current holder. It appears at the holder's head, pops up at 360 px/s and falls under normal gravity until it rests on the floor or a platform. The player who dropped it can't pick it up for 2 seconds; anyone else can grab it at once, even while it falls. A request when nobody holds the crown does nothing.
+
+The browser shows a frozen player with a blue coat and outline until `frozenUntil`, a white flash at both ends of a teleport and a yellow flash at both ends of a swap (with a dashed line between), and a dropped crown spinning as it falls.
 
 ## Rule format and exports
 
@@ -75,7 +99,7 @@ For these actions, add a finite signed `do.amount` and clamp the result after ea
 
 - `"launch"` takes `vx` and `vy` instead of `amount`. It sets each velocity within ±1200 px/s and clears `onGround`.
 - `"freeze"` takes a positive `amount` in seconds (default 1, maximum 2), rounded up to whole ticks. It sets `frozenUntil`. A freeze cannot be extended or reapplied until three seconds after it ends.
-- `"teleport"`, `"swap"` and `"dropCrown"` take only `type` and `target`. Rules push requests into `state.events` without changing coordinates or crown ownership. The server is responsible for carrying them out and clearing the list each tick.
+- `"teleport"`, `"swap"` and `"dropCrown"` take only `type` and `target`. Rules push requests into `state.events` without changing coordinates or crown ownership. `carryOutEvents` in match.js carries them out and clears the list each tick (see [tickMatch](#tickmatchroom-in-matchjs)).
 
 ```js
 { type: "teleport", playerId }
@@ -153,4 +177,4 @@ When the oldest rule drops out, the engine restores each player's initial stats 
 
 **Testing.** [translate.cases.js](translate.cases.js) holds 130 sentences with expected rules: 70 development sentences the parser was built against, and two held-out sets of 30 that are never tuned against. Held-out 1 was written with the development set; its results were seen once, and the later fixes added general synonyms that cover some of its words, so it is no longer a clean measure. Held-out 2 was written and checksummed after that run, before the fixes. `npm test` requires all development sentences to pass and reports both held-out scores without failing. `npm run accuracy` prints all three scores and every miss, marking each one that returned a wrong rule instead of an error as SILENT.
 
-The parser accepts every trigger, condition and effect above, but the live game still only runs what the [integration boundary](#stepstate-inputs-dt-onevent) allows. Rules with `land`, `touchPlayer`, `isLast`, bounce, freeze, teleport, swap or dropCrown are accepted, and nothing happens in a match yet.
+Every rule the parser accepts runs in a live match.

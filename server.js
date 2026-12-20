@@ -3,17 +3,15 @@ import http from "http";
 import os from "os";
 import { randomUUID, randomInt } from "crypto";
 import { WebSocketServer } from "ws";
-import { PREWRITTEN, addRule, runRules, translate } from "./rules.js";
-import { W, H, WALL, FLOOR, PLATFORMS, BASE, createState, createPlayer, spawnPlayer, step, settle, overlaps, touchesBox } from "./physics.js";
+import { PREWRITTEN, addRule, translate } from "./rules.js";
+import { W, H, WALL, FLOOR, PLATFORMS, BASE, createState, createPlayer, spawnPlayer } from "./physics.js";
+import { createCrown, dropCrownHome, tickMatch } from "./match.js";
 
 const PORT = Number(process.env.PORT) || 3000;
 
-// ---- Settings (arena, movement and collision live in physics.js) ----
+// ---- Settings (arena and movement live in physics.js; crown, events and the tick in match.js) ----
 const MAX_PLAYERS = 4;
 const COLORS = ["#ff3b6b", "#2fd3ff", "#4dff7a", "#ff9f1c"]; // Red, Blue, Green, Orange
-const CROWN_HOME = { x: 480, y: 230 };
-const CROWN_W = 28, CROWN_H = 20;
-const STEAL_COOLDOWN_TICKS = 30; // 1 second
 const RULE_COOLDOWN_MS = 10000;
 const MAX_RULE_CHARS = 120;
 const REJOIN_GRACE_MS = 10000;   // a refreshed page gets its old slot back within this time
@@ -39,7 +37,7 @@ function createRoom() {
   const room = {
     code: newCode(),
     state: createState(0),
-    crown: { x: CROWN_HOME.x, y: CROWN_HOME.y, holderId: null, lastTransferTick: -999 },
+    crown: createCrown(),
     slots: Array(MAX_PLAYERS).fill(null),
     inputs: new Map(),     // player id -> { left, right, jump }
     lastRuleAt: new Map(), // player id -> ms of last successful rule
@@ -54,12 +52,8 @@ function createRoom() {
 
 const connected = (s) => s && s.ws;
 
-function safeRun(room, event, player) {
-  try { runRules(event, player, room.state); } catch (e) { console.error("runRules error:", e); }
-}
-
 function resetMultipliers(p) {
-  Object.assign(p, { gravity: 1, speed: 1, jumpPower: 1, size: 1 });
+  Object.assign(p, { gravity: 1, speed: 1, jumpPower: 1, size: 1, bounce: 0, frozenUntil: 0 });
 }
 
 function enterMatch(room, i) {
@@ -151,41 +145,6 @@ function resetMatch(room) {
   broadcast(room, { type: "reset" });
 }
 
-// ---- Crown ----
-function dropCrownHome(room) {
-  room.crown.holderId = null;
-  room.crown.x = CROWN_HOME.x; room.crown.y = CROWN_HOME.y;
-  for (const p of room.state.players) p.hasCrown = false;
-}
-
-function giveCrown(room, p) {
-  for (const q of room.state.players) q.hasCrown = q === p;
-  room.crown.holderId = p.id;
-  room.crown.lastTransferTick = room.state.tick;
-}
-
-function updateCrown(room) {
-  const { state, crown } = room;
-  // Keep crown state consistent even if a rule edits hasCrown directly.
-  let holder = state.players.find((p) => p.id === crown.holderId && p.hasCrown);
-  if (!holder) {
-    const flagged = state.players.find((p) => p.hasCrown);
-    if (flagged) giveCrown(room, flagged);
-    else if (crown.holderId !== null) dropCrownHome(room);
-    holder = state.players.find((p) => p.id === crown.holderId);
-  }
-  if (!holder) {
-    for (const p of state.players) {
-      if (touchesBox(p, crown.x, crown.y, CROWN_W, CROWN_H)) { giveCrown(room, p); return; }
-    }
-    return;
-  }
-  if (state.tick - crown.lastTransferTick < STEAL_COOLDOWN_TICKS) return;
-  for (const p of state.players) {
-    if (p !== holder && overlaps(p, holder)) { giveCrown(room, p); return; }
-  }
-}
-
 // ---- Rules ----
 // Players (by id) who may write a rule right now: the host, or the lowest score (ties: all)
 // off cooldown; never while their last rule is still translating.
@@ -250,18 +209,10 @@ function submitRule(room, ws, player, text) {
 // ---- Tick ----
 function tickRoom(room) {
   const { state, crown } = room;
-  // Movement + collisions; jump/touchWall rules run at the moment they happen.
-  step(state, room.inputs, 1 / 30, (event, p) => safeRun(room, event, p));
-  updateCrown(room);
-  if (state.tick % 30 === 0) {
-    const holder = state.players.find((p) => p.id === crown.holderId);
-    if (holder) holder.score += 1;
-  }
-  for (const p of state.players) safeRun(room, "tick", p);
-  settle(state); // tick rules may have resized or launched anyone
+  const fx = tickMatch(room); // movement, rules, crown, scoring and queued teleports, swaps and drops
   broadcast(room, {
-    type: "state", state,
-    crown: { x: crown.x, y: crown.y, holderId: crown.holderId },
+    type: "state", state, fx,
+    crown: { x: crown.x, y: crown.y, holderId: crown.holderId, dropped: crown.dropped, falling: crown.falling },
     hostId: hostId(room),
     writers: writers(room),
     writing: [...room.writing.values()],

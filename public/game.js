@@ -7,6 +7,8 @@ let bannerTimer = null;
 const buffer = [];          // recent snapshots, for smoothing between server updates
 const DELAY = 100;          // render this many ms in the past so there are always two snapshots to blend
 let shakeStart = -1e9;
+const flashes = [];         // { type, at: [{x, y}], start } from the server's per-tick effects
+const FLASH_MS = 450;
 
 let myId = null, world = null, snap = null;
 
@@ -76,9 +78,12 @@ function onMessage(e) {
     msg.t = performance.now();
     buffer.push(msg);
     if (buffer.length > 10) buffer.shift();
+    // Effects show when the snapshot that carries them is drawn, DELAY ms from now.
+    for (const f of msg.fx || []) if (f.type !== "dropCrown") flashes.push({ ...f, start: msg.t + DELAY });
     updateHud();
   } else if (msg.type === "rule") {
     showBanner(msg.name, msg.summary, msg.source, false);
+    showExamples(exampleSet + 1);
     shakeStart = performance.now();
   } else if (msg.type === "ruleFailed") {
     showBanner("Rule failed", msg.error, false, true);
@@ -139,6 +144,19 @@ form.addEventListener("submit", (e) => {
   ruleText.value = "";
   ruleText.blur();
 });
+// Example sets cover every trigger (timer, jump, land, wall, touching a player) and most effects.
+// One set shows at a time, short enough for one row; the next set shows after each new rule.
+const EXAMPLE_SETS = [
+  ["walls launch you up", "landing makes you bouncy", "every jump freezes the king"],
+  ["bumping someone swaps you", "the loser grows every 2s", "jumping drops the crown"],
+  ["the king gets heavier every 2s", "walls teleport you", "every jump makes you tiny"],
+];
+let exampleSet = 0;
+function showExamples(i) {
+  exampleSet = i % EXAMPLE_SETS.length;
+  document.querySelectorAll("#ruleExamples .example").forEach((btn, k) => { btn.textContent = EXAMPLE_SETS[exampleSet][k]; });
+}
+showExamples(Math.floor(Math.random() * EXAMPLE_SETS.length));
 // Examples fill the box without submitting. Focusing the box releases held keys, so the player stays put.
 for (const btn of document.querySelectorAll("#ruleExamples .example")) {
   btn.addEventListener("click", () => { ruleText.value = btn.textContent; ruleText.focus(); });
@@ -177,7 +195,7 @@ addEventListener("blur", () => { keys.left = keys.right = keys.jump = false; sen
 // ---- Draw ----
 const lerp = (a, b, t) => a + (b - a) * t;
 
-// Blend the two snapshots either side of (now - DELAY). Big jumps (teleports) snap instead of sliding.
+// Blend the two snapshots either side of (now - DELAY). Teleports, swaps and other big jumps snap instead of sliding.
 function interpolated(now) {
   const rt = now - DELAY;
   let a = buffer[0], b = buffer[buffer.length - 1];
@@ -185,12 +203,15 @@ function interpolated(now) {
     if (buffer[i].t <= rt && buffer[i + 1].t >= rt) { a = buffer[i]; b = buffer[i + 1]; break; }
   }
   const t = b.t === a.t ? 1 : Math.max(0, Math.min(1, (rt - a.t) / (b.t - a.t)));
+  const moved = new Set((b.fx || []).flatMap((f) => (f.type === "dropCrown" ? [] : f.ids)));
   const players = b.state.players.map((pb) => {
     const pa = a.state.players.find((p) => p.id === pb.id);
-    if (!pa || Math.hypot(pb.x - pa.x, pb.y - pa.y) > 200) return pb;
+    if (!pa || moved.has(pb.id) || Math.hypot(pb.x - pa.x, pb.y - pa.y) > 200) return pb;
     return { ...pb, x: lerp(pa.x, pb.x, t), y: lerp(pa.y, pb.y, t), size: lerp(pa.size, pb.size, t) };
   });
-  return { players, crown: b.crown, colors: b.colors, slots: b.slots };
+  const ca = a.crown, cb = b.crown;
+  const crown = cb.falling && ca.holderId === null ? { ...cb, y: lerp(ca.y, cb.y, t) } : cb;
+  return { players, crown, colors: b.colors, slots: b.slots, tick: b.state.tick };
 }
 
 function roundRect(x, y, w, h, r) {
@@ -234,6 +255,14 @@ function draw(now) {
     ctx.fillStyle = col;
     roundRect(p.x, p.y, s, s, 7 * p.size); ctx.fill();
     ctx.shadowBlur = 0;
+    const frozen = view.tick < (p.frozenUntil || 0);
+    if (frozen) {
+      // Frozen: an icy blue coat and outline until frozenUntil.
+      ctx.fillStyle = "rgba(120, 200, 255, 0.6)";
+      roundRect(p.x, p.y, s, s, 7 * p.size); ctx.fill();
+      ctx.lineWidth = 3; ctx.strokeStyle = "#dff6ff"; ctx.shadowColor = "#7cd4ff"; ctx.shadowBlur = 16;
+      ctx.stroke(); ctx.shadowBlur = 0;
+    }
     // eyes look the way you're moving
     const look = Math.max(-1, Math.min(1, p.vx / 200)) * 3 * p.size;
     ctx.fillStyle = "#fff";
@@ -248,13 +277,35 @@ function draw(now) {
     }
   }
 
-  // Crown
+  // Crown: held, floating at home (bobbing), falling after a drop (spinning), or lying where it fell.
   const c = view.crown;
   const holder = view.players.find((p) => p.id === c.holderId);
-  const bob = holder ? 0 : Math.sin(now / 250) * 4;
+  const bob = holder || c.dropped ? 0 : Math.sin(now / 250) * 4;
   const cx = holder ? holder.x + (BASE * holder.size) / 2 : c.x;
   const cy = holder ? holder.y - 20 : c.y + bob;
-  drawCrown(cx, cy);
+  drawCrown(cx, cy, !holder && c.falling ? now / 70 : 0);
+
+  // Teleport and swap flashes: a white burst and an expanding ring at each end.
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const f = flashes[i], k = (now - f.start) / FLASH_MS;
+    if (k > 1) { flashes.splice(i, 1); continue; }
+    if (k < 0) continue;
+    for (const pt of f.at) {
+      ctx.fillStyle = f.type === "swap" ? "#ffe680" : "#ffffff";
+      ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 30;
+      ctx.globalAlpha = 0.6 * (1 - k) * (1 - k); // a quick burst that fades first, so the player shows through
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, 12 + 18 * (1 - k), 0, 7); ctx.fill();
+      ctx.globalAlpha = 1 - k;
+      ctx.lineWidth = 4; ctx.strokeStyle = ctx.fillStyle;
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, 20 + 60 * k, 0, 7); ctx.stroke();
+    }
+    if (f.type === "swap") {
+      ctx.globalAlpha = 0.8 * (1 - k); ctx.lineWidth = 3; ctx.setLineDash([8, 8]);
+      ctx.beginPath(); ctx.moveTo(f.at[0].x, f.at[0].y); ctx.lineTo(f.at[1].x, f.at[1].y); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  }
 
   ctx.restore();
 
@@ -272,9 +323,9 @@ function draw(now) {
   ctx.textAlign = "left";
 }
 
-function drawCrown(x, y) {
+function drawCrown(x, y, angle = 0) {
   ctx.save();
-  ctx.translate(x, y); ctx.scale(1.4, 1.4);
+  ctx.translate(x, y); ctx.rotate(angle); ctx.scale(1.4, 1.4);
   ctx.fillStyle = "#ffd21f";
   ctx.shadowColor = "#ffd21f"; ctx.shadowBlur = 20;
   ctx.beginPath();

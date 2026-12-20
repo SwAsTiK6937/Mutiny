@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   createState, step, settle, spawnPlayer, overlaps, touchesBox,
-  W, WALL, FLOOR, PLATFORMS, BASE, RUN, JUMP, LIMITS, MAX_V,
+  W, WALL, FLOOR, PLATFORMS, BASE, RUN, JUMP, LIMITS, MAX_V, MIN_BOUNCE,
 } from "./physics.js";
 
 const DT = 1 / 30;
@@ -228,4 +228,120 @@ test("overlap tests used for crown pickup and stealing", () => {
   assert.equal(overlaps(a, b), true);
   assert.equal(touchesBox(a, a.x + BASE / 2, a.y - 5, 28, 20), true);
   assert.equal(touchesBox(a, a.x + BASE / 2, a.y - 11, 28, 20), false);
+});
+
+// Step with inputs per player id; records every event with its other player.
+function runAll(state, n, inputs = {}, events = []) {
+  for (let i = 0; i < n; i++) {
+    step(state, inputs, DT, (event, p, other) => events.push({ event, id: p.id, other: other?.id, tick: state.tick }));
+  }
+  return events;
+}
+
+test("land fires once when a player reaches the floor or a platform from the air, never while standing", () => {
+  const s = createState(1), p = s.players[0];
+  assert.deepEqual(run(s, 30, {}).filter((e) => e.event === "land"), [], "standing still never lands");
+  run(s, 1, { jump: true });
+  const lands = run(s, 60, {}).filter((e) => e.event === "land");
+  assert.equal(lands.length, 1);
+  assert.equal(p.onGround, true);
+  assert.equal(bottom(p), FLOOR);
+  // Onto a platform, then walking off it and landing on the floor.
+  const [left] = PLATFORMS;
+  const t = createState(1), q = t.players[0];
+  q.x = left.x + 50;
+  run(t, 1, { jump: true });
+  const onPlatform = run(t, 40, {}).filter((e) => e.event === "land");
+  assert.equal(onPlatform.length, 1);
+  assert.equal(bottom(q), left.y);
+  const off = run(t, 70, { right: true }).filter((e) => e.event === "land");
+  assert.equal(off.length, 1, "walking off and landing on the floor fires once");
+  assert.equal(bottom(q), FLOOR);
+  // Players 3 and 4 spawn standing on platforms: no land at the start.
+  assert.deepEqual(runAll(createState(4), 30).filter((e) => e.event === "land"), []);
+});
+
+test("touchPlayer fires once per new contact, for both players, with the other player", () => {
+  const s = createState(2), [a, b] = s.players;
+  a.x = 300; b.x = 400;
+  const events = [];
+  for (let i = 0; i < 30 && !events.length; i++) runAll(s, 1, { 1: { right: true } }, events);
+  runAll(s, 15, {}, events); // let go: A stops while still overlapping B
+  const touches = events.filter((e) => e.event === "touchPlayer");
+  assert.equal(touches.length, 2, "one contact: once each way");
+  assert.deepEqual(touches.map((e) => [e.id, e.other]), [[1, 2], [2, 1]]);
+  assert.equal(touches[0].tick, touches[1].tick);
+  assert.ok(overlaps(a, b), "still overlapping, no repeat");
+  runAll(s, 20, { 1: { left: true } }, events); // apart
+  assert.ok(!overlaps(a, b));
+  for (let i = 0; i < 90 && events.filter((e) => e.event === "touchPlayer").length < 4; i++) {
+    runAll(s, 1, { 1: { right: true } }, events); // and back
+  }
+  runAll(s, 3, {}, events);
+  assert.equal(events.filter((e) => e.event === "touchPlayer").length, 4, "a new contact fires again");
+  // 3 and 4 players: each pair is its own contact.
+  for (const count of [3, 4]) {
+    const t = createState(count);
+    t.players.forEach((p, i) => Object.assign(p, { x: 400 + i * 10, y: FLOOR - BASE }));
+    const ev = runAll(t, 3).filter((e) => e.event === "touchPlayer");
+    const pairs = count * (count - 1) / 2;
+    assert.equal(ev.length, 2 * pairs, count + " players");
+    assert.ok(ev.every((e) => e.id !== e.other));
+  }
+});
+
+test("bounce: landing rebounds at bounce times the impact speed, and always settles", () => {
+  const drop = (bounce) => {
+    const s = createState(1), p = s.players[0];
+    Object.assign(p, { bounce, y: 100, onGround: false });
+    let impact = 0, rebound = null;
+    for (let i = 0; i < 90 && rebound === null; i++) {
+      const before = p.vy;
+      run(s, 1, {});
+      if (p.onGround) { impact = before + 1800 * DT; rebound = p.vy; }
+    }
+    return { s, p, impact, rebound };
+  };
+  const flat = drop(0);
+  assert.equal(flat.rebound, 0);
+  const half = drop(0.5);
+  near(half.rebound, -0.5 * half.impact, 1e-6);
+  assert.ok(half.rebound < -MIN_BOUNCE);
+  // Each bounce is a landing, and the bouncing stops.
+  const lands = run(half.s, 300, {}).filter((e) => e.event === "land");
+  assert.ok(lands.length >= 2, `${lands.length} more landings`);
+  run(half.s, 5, {});
+  assert.equal(half.p.vy, 0);
+  assert.equal(half.p.onGround, true);
+  // A full bounce still lets the player jump: holding jump jumps on the next contact.
+  const full = drop(1);
+  const jumps = run(full.s, 2, { jump: true }).filter((e) => e.event === "jump");
+  assert.equal(jumps.length, 1);
+  // Walls rebound too.
+  const w = createState(1), q = w.players[0];
+  Object.assign(q, { bounce: 0.5, x: WALL + 5, vx: -600 });
+  run(w, 1, {});
+  assert.equal(q.x, WALL);
+  assert.ok(q.vx > MIN_BOUNCE, `vx ${q.vx}`);
+});
+
+test("a frozen player can't run or jump until frozenUntil, but still falls", () => {
+  for (const count of [2, 3, 4]) {
+    const s = createState(count), p = s.players[0];
+    p.x = 400;
+    p.frozenUntil = s.tick + 31; // frozen while tick < frozenUntil: ticks 1-30
+    const x0 = p.x;
+    const events = run(s, 30, { right: true, jump: true });
+    assert.equal(p.x, x0, "no running");
+    assert.equal(events.filter((e) => e.event === "jump").length, 0, "no jumping");
+    assert.equal(s.players[1].x === s.players[1].x, true);
+    run(s, 1, { right: true, jump: true }, events);
+    assert.equal(events.filter((e) => e.event === "jump").length, 1, "moves again at frozenUntil");
+    assert.ok(p.x > x0);
+    // In the air when frozen: gravity still brings the player down.
+    const t = createState(count), q = t.players[0];
+    Object.assign(q, { y: 200, onGround: false, frozenUntil: 60 });
+    run(t, 40, { left: true });
+    assert.equal(bottom(q), FLOOR);
+  }
 });

@@ -253,7 +253,7 @@ export function parse(input) {
   const t = new Text(normal.s);
 
   if (t.has("points?|scores?|kills?|killing|health|damage|lives|hp")) {
-    return fail("Rules can't change scores or points. Try speed, size, gravity, jumping or launching.");
+    return fail("Rules can't change scores or points. Try speed, size, gravity, bounce, launching, freezing or teleporting.");
   }
 
   // Effect phrases that contain words other parts also use.
@@ -320,7 +320,7 @@ export function parse(input) {
 
   // ----- Decide: effect -----
   if (!effects.length) {
-    return fail("What should happen? For example faster, bigger, heavier, jump higher or launch up.");
+    return fail("What should happen? For example faster, bigger, bouncier, launch up, freeze, teleport, swap or drop the crown.");
   }
   const types = [...new Set(effects.map((e) => e.type))];
   if (types.length > 1) return fail(`One change per rule: pick ${types.map(label).join(" or ")}.`);
@@ -353,7 +353,7 @@ export function parse(input) {
   // ----- Decide: trigger -----
   const kinds = new Set([...triggers.map((x) => x.type), ...(timers.length ? ["every"] : [])]);
   if (!kinds.size) {
-    return fail("When should this happen? For example \"every 2 seconds\", \"when they jump\" or \"when they touch a wall\".");
+    return fail("When should this happen? For example \"every 2 seconds\", \"when they jump\", \"when they land\", \"when they touch a wall\" or \"when players touch\".");
   }
   if (kinds.size > 1) return fail("Pick one moment: every few seconds, jumping, landing, touching a wall or touching a player.");
   const when = [...kinds][0];

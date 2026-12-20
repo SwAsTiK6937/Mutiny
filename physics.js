@@ -13,6 +13,7 @@ export const ACCEL = 2400;       // px/s² that vx moves toward the input target
 export const GRAVITY = 1800;     // px/s² at gravity 1
 export const JUMP = 700;         // px/s at jumpPower 1
 export const MAX_V = 1200;       // |vx| and |vy| cap
+export const MIN_BOUNCE = 120;   // px/s: a rebound slower than this just stops, so bouncing always settles
 export const LIMITS = { gravity: [0.2, 3], speed: [0.3, 3], jumpPower: [0.3, 3], size: [0.5, 2.5] };
 // Slots 0-1 start on the floor; 2-3 on the side platforms, clear of the rule text box.
 export const SPAWN_X = [90, W - 90 - BASE, 254, 674];
@@ -22,6 +23,7 @@ export const NAMES = ["Red", "Blue", "Green", "Orange"];
 // Per-player physics memory, kept off the contract objects (so it is never sent to browsers).
 const lastSize = new WeakMap(); // player -> size at the last fit, to grow/shrink around the feet
 const touching = new WeakMap(); // player -> was touching a wall after the last step
+const contacts = new WeakMap(); // state -> Set of "id:id" pairs overlapping after the last step
 
 export function createPlayer(slot, id = slot + 1) {
   const p = {
@@ -71,16 +73,28 @@ export function settle(state) {
   for (const p of state.players) fitPlayer(p);
 }
 
-function movePlayer(p, inp, dt, onEvent) {
+// A rebound at the player's bounce (0-1); too slow a rebound stops instead.
+function rebound(v, p) {
+  const out = Math.abs(v) * (p.bounce || 0);
+  return out >= MIN_BOUNCE ? out : 0;
+}
+
+function movePlayer(p, inp, dt, onEvent, tick) {
   fitPlayer(p);
   const s = BASE * p.size;
+  const wasGround = p.onGround;
+  // Frozen (contract: while tick < frozenUntil): no running or jumping, but gravity still applies.
+  const frozen = tick < (p.frozenUntil || 0);
 
-  const dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
-  const target = dir * RUN * p.speed;
-  const diff = target - p.vx, step = ACCEL * dt;
-  p.vx = Math.abs(diff) <= step ? target : p.vx + Math.sign(diff) * step;
+  if (frozen) p.vx = 0;
+  else {
+    const dir = (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+    const target = dir * RUN * p.speed;
+    const diff = target - p.vx, step = ACCEL * dt;
+    p.vx = Math.abs(diff) <= step ? target : p.vx + Math.sign(diff) * step;
+  }
 
-  if (inp.jump && p.onGround) {
+  if (!frozen && inp.jump && p.onGround) {
     p.vy = -JUMP * p.jumpPower;
     p.onGround = false;
     onEvent("jump", p);
@@ -92,39 +106,60 @@ function movePlayer(p, inp, dt, onEvent) {
   // Horizontal + walls
   p.x += p.vx * dt;
   let wall = false;
-  if (p.x <= WALL) { p.x = WALL; p.vx = Math.max(0, p.vx); wall = true; }
-  if (p.x + s >= W - WALL) { p.x = W - WALL - s; p.vx = Math.min(0, p.vx); wall = true; }
+  if (p.x <= WALL) { p.x = WALL; p.vx = p.vx < 0 ? rebound(p.vx, p) : p.vx; wall = true; }
+  if (p.x + s >= W - WALL) { p.x = W - WALL - s; p.vx = p.vx > 0 ? 0 - rebound(p.vx, p) : p.vx; wall = true; }
 
   // Vertical + floor + ceiling + one-way platforms
   const prevBottom = p.y + s;
   p.y += p.vy * dt;
   p.onGround = false;
-  if (p.y < 0) { p.y = 0; p.vy = Math.max(0, p.vy); }
-  if (p.y + s >= FLOOR) { p.y = FLOOR - s; p.vy = 0; p.onGround = true; }
+  if (p.y < 0) { p.y = 0; p.vy = p.vy < 0 ? rebound(p.vy, p) : p.vy; }
+  // Landing: with bounce, the player rebounds but counts as grounded for this tick (so it can jump).
+  if (p.y + s >= FLOOR) { p.y = FLOOR - s; p.vy = 0 - rebound(p.vy, p); p.onGround = true; }
   else if (p.vy >= 0) {
     for (const pl of PLATFORMS) {
       if (p.x + s > pl.x && p.x < pl.x + pl.w && prevBottom <= pl.y + 0.01 && p.y + s >= pl.y) {
-        p.y = pl.y - s; p.vy = 0; p.onGround = true; break;
+        p.y = pl.y - s; p.vy = 0 - rebound(p.vy, p); p.onGround = true; break;
       }
     }
   }
 
+  // land fires once, when the player reaches the floor or a platform from the air (each bounce counts).
+  if (p.onGround && !wasGround) onEvent("land", p);
   // touchWall fires once, when wall contact begins.
   if (wall && !touching.get(p)) onEvent("touchWall", p);
   touching.set(p, wall);
 }
 
 // Advance one tick: bump state.tick, move every player in order, then refit everyone
-// (jump/touchWall rules can change other players mid-loop).
+// (event rules can change other players mid-loop).
 // inputs: Map or object of player id -> { left, right, jump }.
-// onEvent(event, player) is called for "jump" and "touchWall" at the moment they happen.
+// onEvent(event, player, other) is called for "jump", "land" and "touchWall" as they happen, and
+// for "touchPlayer" once per new contact, after everyone has moved: first for the player earlier
+// in state.players with the other as `other`, then the other way round.
 export function step(state, inputs, dt, onEvent = () => {}) {
   state.tick++;
   for (const p of state.players) {
     const inp = (inputs && (typeof inputs.get === "function" ? inputs.get(p.id) : inputs[p.id])) || {};
-    movePlayer(p, inp, dt, onEvent);
+    movePlayer(p, inp, dt, onEvent, state.tick);
   }
   settle(state);
+  const before = contacts.get(state) || new Set(), now = new Set(), started = [];
+  const { players } = state;
+  for (let i = 0; i < players.length; i++) {
+    for (let j = i + 1; j < players.length; j++) {
+      const a = players[i], b = players[j];
+      if (!overlaps(a, b)) continue;
+      const key = Math.min(a.id, b.id) + ":" + Math.max(a.id, b.id);
+      now.add(key);
+      if (!before.has(key)) started.push([a, b]);
+    }
+  }
+  contacts.set(state, now);
+  for (const [a, b] of started) {
+    if (players.includes(a) && players.includes(b)) { onEvent("touchPlayer", a, b); onEvent("touchPlayer", b, a); }
+  }
+  if (started.length) settle(state);
 }
 
 // ---- Collision tests used by the crown logic ----
