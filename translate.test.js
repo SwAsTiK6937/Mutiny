@@ -39,11 +39,29 @@ test("words that would change the rule are named, never dropped", async () => {
     ["every second the player who is not the king gets faster", "not"],
     ["every second the king gets less fast", "less"],
     ["when the king gets near a wall he gets faster", "near"],
+    ["every second the player who isn't the king gets faster", "isn't"],
+    ["Every second the player who ISN’T the king gets faster", "ISN’T"],
+    ["only the king gets heavier every second", "only"],
+    ["every second the king gets faster twice", "twice"],
+    ["every second everyone under the king gets faster", "under"],
+    ["the king gets faster once he jumps", "once"],
+    ["you get faster before you land", "before"],
+    ["after you land you get faster", "after"],
+    ["every second the king gets faster until the end", "until"],
+    ["you get heavier while the king jumps", "while"],
   ];
   for (const [text, word] of unknown) {
     const result = await translate(text);
     assert.equal(result.ok, false, text);
     assert.equal(result.error, `I don't understand '${word}'. Try saying it another way.`, text);
+  }
+});
+
+test("jumping over a wall is not touching it: it gives an error, not a rule", async () => {
+  for (const text of ["jump over a wall", "when you jump over a wall you get faster", "jumping over a wall makes you faster"]) {
+    const result = await translate(text);
+    assert.equal(result.ok, false, text);
+    assert.equal(result.rule, null, text);
   }
 });
 

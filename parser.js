@@ -94,14 +94,17 @@ const WEAK = ["a little bit", "a little", "little bit", "a bit", "bit", "slightl
 const JUMPY = /^(?:jump\w*|kood\w*|uncha)$/;
 
 function normalize(text) {
-  let s = text.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
-  s = s.replace(/['’‘`]/g, "");                   // can't -> cant
-  s = s.replace(/(\d)(s|sec|secs)\b/g, "$1 $2");   // 2s -> 2 s
+  // Case is kept until each word is split off, so errors can quote the word exactly as typed.
+  let s = text.normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+  s = s.replace(/(\d)(s|sec|secs)\b/gi, "$1 $2");  // 2s -> 2 s
   s = s.replace(/(\d)\.(?!\d)/g, "$1 ");           // "2." at the end of a sentence
-  s = s.replace(/(?<!\d)\.|[^a-z0-9.%+ ]/g, " ");  // punctuation and hyphens -> spaces
-  const raw = s.split(/\s+/).filter(Boolean);
-  let words = raw.map((orig, i) => {
-    let w = SHORTHAND[orig] ?? orig;
+  s = s.replace(/(?<!\d)\.|[^a-zA-Z0-9.%+ '\u2019\u2018`]/g, " "); // punctuation and hyphens -> spaces
+  // Keep each word as typed, apostrophe included, for error messages; match without it.
+  const typed = s.split(/\s+/).map((x) => x.replace(/^['\u2019\u2018`]+|['\u2019\u2018`]+$/g, "")).filter(Boolean);
+  const raw = typed.map((x) => x.replace(/['\u2019\u2018`]/g, "").toLowerCase());
+  let words = raw.map((plain, i) => {
+    const orig = typed[i];
+    let w = SHORTHAND[plain] ?? plain;
     if (w === "do" && new RegExp(`^${UNIT}$`).test(raw[i + 1] ?? "")) w = "2";
     else if (NUMBER_WORDS[w] !== undefined && w !== "do") w = String(NUMBER_WORDS[w]);
     else w = correct(w);
@@ -460,7 +463,7 @@ export function parse(input) {
 // Words that may be left over without changing a rule. Negations and limits such as "not",
 // "except", "unless", "only if" and "less" are deliberately absent: if no pattern used them,
 // the rule would silently mean the opposite, so the parser names them instead.
-const MEANINGFUL = new Set("not no nahi mat never except unless but without dont doesnt didnt isnt arent wasnt cant cannot wont less least besides instead".split(" "));
+const MEANINGFUL = new Set("not no nahi mat never except unless but without dont doesnt didnt isnt arent wasnt cant cannot wont less least besides instead only twice over once under before after until while near".split(" "));
 const HARMLESS = new Set([...STOP, ...`
 player players person people one ones guy guys someone somebody anyone anybody everything game round match
 youre theyre hes shes im ive thats whos lets please also again other another each every time times
