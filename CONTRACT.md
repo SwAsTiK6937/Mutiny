@@ -93,7 +93,7 @@ When the oldest rule drops out, the engine restores each player's initial stats 
 
 [parser.js](parser.js) exports `parse(text)`, which returns `{ ok: true, rule }` or `{ ok: false, error }`. It reads one sentence in English, Hinglish or a mix and finds five parts: trigger, condition, target, effect and direction. It never fills a missing part with a guess. It asks instead.
 
-**Normalizing.** Lowercase, accents and apostrophes removed, punctuation and hyphens become spaces, "2s" becomes "2 s". Number words become digits (one–ten, ek, teen, chaar, paanch, das, aadha = 0.5, dedh = 1.5; "do" = 2 only before a time unit). Each unknown word of three or more letters is corrected to the nearest keyword within one edit (two for words of eight or more letters), counting adjacent swaps, so "crwon", "heavyer", "evry" and "jmups" work. Common English and Hindi words are never corrected.
+**Normalizing.** Lowercase, accents and apostrophes removed, punctuation and hyphens become spaces, "2s" becomes "2 s". Chat shorthand expands ("u" → you, "ur" → your). Number words become digits (one–ten, ek, teen, chaar, paanch, das, aadha = 0.5, dedh = 1.5; "do" = 2 only before a time unit). Each unknown word of three or more letters is corrected to the nearest keyword within one edit (two for words of eight or more letters), counting adjacent swaps, so "crwon", "heavyer", "evry" and "jmups" work. Common English and Hindi words are never corrected. Intensity words ("very", "much", "really", "a lot", "slightly", "a bit", "bahut", "thoda", "way" before a comparative, "hard", "far") are read and then removed, so "jumps much higher" still matches "jumps higher"; "super jump" and "jump zyada" keep their meaning.
 
 **What it recognizes.** Each phrase is claimed once, so "jump higher" is an effect and not also the jump trigger, and "drops the crown" is not also the crown holder.
 
@@ -103,21 +103,22 @@ When the oldest rule drops out, the engine restores each player's initial stats 
 | `jump` | jump, jumping, hop, leap, kood |
 | `land` | land, landing, touch the ground, zameen |
 | `touchWall` | wall, touch a wall, hit the wall, deewar |
-| `touchPlayer` | touch another player, bump into someone, collide, each other, takra |
+| `touchPlayer` | touch another player, bump into someone, get bumped, collide, each other, takra |
+| `others` (except) | everyone except the king, all but the loser, but not, besides, ke alawa — the named role becomes the condition |
 | `hasCrown` | crown holder, whoever has the crown, king, queen, leader, captain, champion, raja, crown wala |
-| `noCrown` | players without the crown, no crown, bina crown |
-| `isLast` | loser, last place, the player in last place, sabse peeche |
+| `noCrown` | players without the crown, crownless, no crown, bina crown |
+| `isLast` | loser, last place, last, losing, underdog, sabse peeche |
 | `isAirborne` | in the air, midair, airborne, while jumping, hawa me |
-| `self` | you, they, them, he, she, me, khud ko, usko |
+| `self` | you, u, they, them, he, she, me, khud ko, use, usko |
 | `everyone` | everyone, everybody, all players, sab, sabko, sabhi |
 | `others` | everyone else, the others, opponents, the rest, baaki sab, dusre |
 | `gravity` | heavier, more gravity, falls faster, bhaari / lighter, floaty, low gravity, halka |
-| `speed` | faster, quicker, speed up, tez / slower, sluggish, dheere |
+| `speed` | faster, quicker, speedier, speed up, tez / slower, sluggish, dheere |
 | `jumpPower` | jump higher, super jump / jump lower, can barely jump |
 | `size` | bigger, grow, bada / smaller, shrink, chhota; huge and tiny count as strong |
 | `bounce` | bouncy, bouncier, springy / bounce less, sticky |
 | `launch` | launch, throw, fling, blast, rocket, push, yeet, uda, phenk + up, down, left, right (upar, neeche, baaye, daaye); two directions combine |
-| `freeze` | freeze, stun, stop, can't move, ruk; "for N seconds" sets the length |
+| `freeze` | freeze, frozen, stuck, stun, stop, can't move, ruk; "for N seconds" sets the length |
 | `teleport` | teleport, warp, blink, gayab |
 | `swap` | swap, switch places, trade places, jagah badal |
 | `dropCrown` | drops the crown, loses the crown, the crown falls |
@@ -146,7 +147,10 @@ When the oldest rule drops out, the engine restores each player's initial stats 
 | No target, or only "someone" | `Who should this affect?` |
 | "Everyone else" on a timed rule with no role | `Everyone else than whom?` |
 | A target that is not a valid target (the loser, players without the crown) | `Rules can only affect you, everyone, everyone else or the crown holder.` |
+| A word left over that no pattern used and that could change the rule | `I don't understand '<word>'. Try saying it another way.` |
 
-**Testing.** [translate.cases.js](translate.cases.js) holds 100 sentences with expected rules: 70 development sentences the parser was built against, and 30 held-out sentences written at the same time and never tuned against. `npm test` requires all development sentences to pass and reports held-out accuracy without failing. `npm run accuracy` prints both scores and every miss.
+**No silent guesses.** Before returning a rule, the parser checks every word no pattern used. Filler such as "the", "make", "please", "kar do" or "ok" may be left over. Anything else, including negations and limits such as "not", "less", "unless", "except" or "near", stops the rule with `I don't understand '<word>'.`, using the word as typed. A wrong rule is worse than an error. This check runs only when every other part was found, so missing parts still get the more specific errors above.
+
+**Testing.** [translate.cases.js](translate.cases.js) holds 130 sentences with expected rules: 70 development sentences the parser was built against, and two held-out sets of 30 that are never tuned against. Held-out 1 was written with the development set; its results were seen once, and the later fixes added general synonyms that cover some of its words, so it is no longer a clean measure. Held-out 2 was written and checksummed after that run, before the fixes. `npm test` requires all development sentences to pass and reports both held-out scores without failing. `npm run accuracy` prints all three scores and every miss, marking each one that returned a wrong rule instead of an error as SILENT.
 
 The parser accepts every trigger, condition and effect above, but the live game still only runs what the [integration boundary](#stepstate-inputs-dt-onevent) allows. Rules with `land`, `touchPlayer`, `isLast`, bounce, freeze, teleport, swap or dropCrown are accepted, and nothing happens in a match yet.

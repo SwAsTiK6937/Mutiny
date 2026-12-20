@@ -36,6 +36,7 @@ teleport teleports warp blink swap swaps switch places trade exchange drop drops
 low high strong weak upward upwards up down downward downwards left right sideways away backwards forward air midair
 airborne higher lower stronger weaker barely hardly cannot much very really slightly bit lot
 constantly continuously always half couple few minute minutes points score scores
+except besides underdog underdogs crownless speedier speediest stuck
 `.trim().split(/\s+/);
 const VOCAB_SET = new Set(VOCAB);
 
@@ -82,18 +83,58 @@ function correct(word) {
   return best ?? word;
 }
 
+// Chat spellings that stand for a whole word.
+const SHORTHAND = { u: "you", ur: "your", r: "are", n: "and", pls: "please", plz: "please" };
+
+// Intensity words are read and then removed, so "jumps much higher" still matches "jumps higher".
+const STRONG = ["a lot", "lots", "much", "very", "really", "massively", "extremely", "hugely", "crazy", "insanely",
+  "super", "mega", "ultra", "bahut", "bohot", "bahot", "zyada", "jyada", "kaafi", "tons", "way", "so", "even", "hard", "far"];
+const WEAK = ["a little bit", "a little", "little bit", "a bit", "bit", "slightly", "thoda", "thodi", "thode",
+  "gently", "softly", "a tad", "somewhat", "kinda", "a touch"];
+const JUMPY = /^(?:jump\w*|kood\w*|uncha)$/;
+
 function normalize(text) {
-  let s = text.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "");
+  let s = text.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
   s = s.replace(/['’‘`]/g, "");                   // can't -> cant
   s = s.replace(/(\d)(s|sec|secs)\b/g, "$1 $2");   // 2s -> 2 s
   s = s.replace(/(\d)\.(?!\d)/g, "$1 ");           // "2." at the end of a sentence
   s = s.replace(/(?<!\d)\.|[^a-z0-9.%+ ]/g, " ");  // punctuation and hyphens -> spaces
-  const words = s.split(/\s+/).filter(Boolean);
-  return words.map((w, i) => {
-    if (w === "do" && new RegExp(`^${UNIT}$`).test(words[i + 1] ?? "")) return "2";
-    if (NUMBER_WORDS[w] !== undefined && w !== "do") return String(NUMBER_WORDS[w]);
-    return correct(w);
-  }).join(" ");
+  const raw = s.split(/\s+/).filter(Boolean);
+  let words = raw.map((orig, i) => {
+    let w = SHORTHAND[orig] ?? orig;
+    if (w === "do" && new RegExp(`^${UNIT}$`).test(raw[i + 1] ?? "")) w = "2";
+    else if (NUMBER_WORDS[w] !== undefined && w !== "do") w = String(NUMBER_WORDS[w]);
+    else w = correct(w);
+    return { w, orig };
+  });
+
+  // Remove intensity words, longest phrase first. "super jump", "zyada jump" and "way" before
+  // anything but a comparative keep their meaning and stay.
+  let strong = false, weak = false;
+  const kept = [];
+  for (let i = 0; i < words.length; i++) {
+    const next = words[i + 1]?.w ?? "", prev = words[i - 1]?.w ?? "";
+    let hit = null;
+    for (const n of [3, 2, 1]) {
+      const phrase = words.slice(i, i + n).map((x) => x.w).join(" ");
+      if (words.length - i < n) continue;
+      if (STRONG.includes(phrase)) hit = { n, strong: true };
+      else if (WEAK.includes(phrase)) hit = { n, strong: false };
+      if (hit) break;
+    }
+    const w = words[i].w;
+    if (hit && hit.n === 1) {
+      if (["super", "mega"].includes(w) && JUMPY.test(next)) hit = null; // "super jump"
+      else if (["zyada", "jyada"].includes(w) && (JUMPY.test(next) || JUMPY.test(prev))) hit = null; // "jump zyada"
+      else if (w === "way" && !/(?:er|more|less|too)$/.test(next)) hit = null;
+      else if (["so", "even"].includes(w) && !/(?:er|more|less)$|^(?:fast|slow|big|small|heavy|light|tiny|huge|bouncy|high|low)$/.test(next)) hit = null;
+    }
+    if (hit) { if (hit.strong) strong = true; else weak = true; i += hit.n - 1; continue; }
+    kept.push(words[i]);
+  }
+  let pos = 0;
+  for (const t of kept) { t.start = pos; t.end = pos + t.w.length; pos = t.end + 1; }
+  return { s: kept.map((t) => t.w).join(" "), words: kept, strong, weak };
 }
 
 // ---------- Matching with consumed spans ----------
@@ -127,8 +168,6 @@ class Text {
 
 // ---------- Vocabulary ----------
 
-const STRONG = "a lot|lots|much|way|very|super|really|massively|extremely|hugely|crazy|insanely|mega|ultra|bahut|bohot|bahot|zyada|jyada|kaafi|tons";
-const WEAK = "a little|little bit|a bit|bit|slightly|thoda|thodi|thode|gently|softly|a tad|somewhat";
 
 const EFFECTS = [
   // [type, direction (+1 up / -1 down / 0 needs a direction / null none), pattern, strong?]
@@ -138,7 +177,7 @@ const EFFECTS = [
   ["gravity", -1, "no gravity|zero gravity", true],
   ["gravity", -1, "light(?:er|est)?|float(?:y|ier|s|ing)?|less gravity|low(?:er)? gravity|weak(?:er)? gravity|moon gravity|gravity (?:goes down|down|decreases?|drops|lower|weaker|less|kam)|decreases? (?:the )?gravity|falls? slower|halk\\w*"],
   ["gravity", 0, "gravity"],
-  ["speed", 1, "fast(?:er|est)?|quick(?:er)?|speeds? up|speed (?:boost|increases?|goes up|badh\\w*)|speedy|more speed|zoom\\w*|sprint\\w*|tezz?|tej|jaldi"],
+  ["speed", 1, "fast(?:er|est)?|quick(?:er|est)?|speed(?:ier|iest)|speeds? up|speed (?:boost|increases?|goes up|badh\\w*)|speedy|more speed|zoom\\w*|sprint\\w*|tezz?|tej|jaldi"],
   ["speed", -1, "slow(?:er|est|s|ed)?(?: down)?|sluggish|less speed|speed (?:down|decreases?|drops|kam)|dheer\\w*|dheem\\w*|dhire|dhima\\w*"],
   ["speed", 0, "speed"],
   ["size", 1, "huge|giant|massive|enormous", true],
@@ -147,13 +186,13 @@ const EFFECTS = [
   ["size", -1, "small(?:er|est)?|shrink(?:s|ing)?|shrunk|little|short(?:er)?|size down|chhot\\w*|chot\\w*"],
   ["size", 0, "size"],
   ["launch", null, "launch\\w*|throw\\w*|thrown|threw|fling\\w*|flung|blast\\w*|rocket\\w*|shoot\\w*|shot|yeet\\w*|push(?:es|ed|ing)?|knock(?:s|ed)?(?: back)?|propel\\w*|catapult\\w*|sends? flying|sent flying|fly|flies|uda\\w*|udd\\w*|phenk\\w*|fenk\\w*"],
-  ["freeze", null, "freez\\w*|froze\\w*|stun\\w*|paraly\\w*|immobili\\w*|cant move|cannot move|stops? moving|stop(?:s|ped)?|ruk\\w*|rok\\w*|jam (?:jaye|ho|kar)\\w*|thand\\w*"],
+  ["freeze", null, "freez\\w*|froze\\w*|stuck|stun\\w*|paraly\\w*|immobili\\w*|cant move|cannot move|stops? moving|stop(?:s|ped)?|ruk\\w*|rok\\w*|jam (?:jaye|ho|kar)\\w*|thand\\w*"],
   ["teleport", null, "teleport\\w*|warp\\w*|blink\\w*|random (?:spot|place|location)|gayab\\w*"],
-  ["swap", null, "swap\\w*|switch(?:es)? places|trades? places|exchanges? places|changes? places|jagah badal\\w*"],
+  ["swap", null, "swap\\w*(?: (?:places|positions|spots|jagah))?|switch(?:es)? places|trades? places|exchanges? places|changes? places|jagah badal\\w*"],
 ];
 
 const JUMP_POWER = [
-  [1, "jumps? (?:much |a lot |way |even |really |a bit |slightly )?(?:higher|further|farther|more|stronger|better|harder)|(?:higher|bigger|stronger|super|mega|huge|big|high|long|longer|better|double) jumps?|jump (?:power|height|strength) (?:up|increases?|goes up|rises?|higher|more|boost)|super ?jump|moon ?jump|leaps? higher|uncha (?:jump|kood)\\w*|zyada (?:jump|uncha)|jump zyada"],
+  [1, "jumps? (?:much |a lot |way |even |really |a bit |slightly )?(?:higher|further|farther|more|stronger|better|harder)|(?:higher|bigger|stronger|super|mega|huge|big|high|long|longer|better|double) jumps?|jump (?:power|height|strength) (?:up|increases?|goes up|rises?|higher|more|boost)|super ?jump|moon ?jump|leaps? higher|(?:jump|kood)\\w* (?:zyada )?uncha|uncha (?:jump|kood)\\w*|zyada (?:jump|uncha)|jump zyada"],
   [-1, "jumps? (?:much |a lot |way |even |a bit |slightly )?(?:lower|less|weaker|shorter|worse|smaller)|(?:lower|smaller|weaker|short|shorter|small|low|weak|little|baby|mini) jumps?|(?:barely|hardly|cant|cannot|can not|never|unable to|no longer) (?:even )?jump|jump (?:power|height|strength) (?:down|decreases?|goes down|drops|lower|less)|short hops?|kam (?:jump|kood)\\w*|jump kam"],
   [0, "jump (?:power|height|strength)"],
 ];
@@ -169,8 +208,8 @@ const DIRECTIONS = {
 const TRIGGERS = [
   // Order matters: landing before walls before player contact before jumping.
   ["land", "lands?|landing|landed|touch(?:es|ing|ed)? (?:the )?(?:ground|floor)|hit(?:s|ting)? (?:the )?(?:ground|floor)|zameen"],
-  ["touchWall", "(?:touch(?:es|ing|ed)?|hit(?:s|ting)?|bump(?:s|ing|ed)? into|runs? into|running into|slam(?:s|ming)? into|crash(?:es|ing)? into|reach(?:es|ing)?) (?:a |the |any )?(?:walls?|deewa+r|diwa+r)|walls?|deewa+r|diwa+r"],
-  ["touchPlayer", "(?:touch(?:es|ing|ed)?|bump(?:s|ing|ed)?(?: into)?|hit(?:s|ting)?|tag(?:s|ging|ged)?|runs? into|running into|crash(?:es|ing)? into|collide(?:s|d)? with|knock(?:s|ing)? into) (?:another|other|an?|any|the other|a different)? ?(?:players?|opponents?|enem(?:y|ies)|rivals?|each other|one another|someone|somebody|anyone|anybody|person|you|me|him|her|them)|players? touch(?:es)?|collid(?:e|es|ed|ing)|collisions?|takra\\w*"],
+  ["touchWall", "(?:touch(?:es|ing|ed)?|hit(?:s|ting)?|bump(?:s|ing|ed)? into|runs? into|running into|slam(?:s|ming)? into|crash(?:es|ing)? into|reach(?:es|ing)?) (?:a |the |any )?(?:walls?|deewa+r|diwa+r)|(?:walls?|deewa+r|diwa+r) (?:ko |se |pe |par )?(?:touch|chhu|hit|takra)\\w*|walls?|deewa+r|diwa+r"],
+  ["touchPlayer", "(?:touch(?:es|ing|ed)?|bump(?:s|ing|ed)?(?: into)?|hit(?:s|ting)?|tag(?:s|ging|ged)?|runs? into|running into|crash(?:es|ing)? into|collide(?:s|d)? with|knock(?:s|ing)? into) (?:another|other|an?|any|the other|a different)? ?(?:players?|opponents?|enem(?:y|ies)|rivals?|each other|one another|someone|somebody|anyone|anybody|person|you|me|him|her|them)|players? touch(?:es)?|collid(?:e|es|ed|ing)|collisions?|takra\\w*|bump(?:s|ed|ing)?|tagged"],
   ["jump", "jump(?:s|ing|ed)?|hop(?:s|ping|ped)?|leap(?:s|ing)?|kood\\w*|kud(?:e|na|ne|ta|te|ti)"],
 ];
 
@@ -178,14 +217,14 @@ const AIRBORNE = "in (?:the )?(?:mid ?air|air)|mid ?air|midair|airborne|while (?
 
 const ROLES = [
   // [kind, pattern]. Earlier kinds claim their words first.
-  ["noCrown", "(?:players?|someone|anyone|whoever|a player|people) (?:without|with no|not holding|who (?:dont|doesnt|do not|does not) (?:have|hold)) (?:the |a )?crown|without (?:the |a )?crown|no crown|non crown|uncrowned|bina crown(?: wala| wale| wali)?"],
+  ["noCrown", "crownless|crown less|(?:players?|someone|anyone|whoever|a player|people) (?:without|with no|not holding|who (?:dont|doesnt|do not|does not) (?:have|hold)) (?:the |a )?crown|without (?:the |a )?crown|no crown|non crown|uncrowned|bina crown(?: wala| wale| wali)?"],
   ["hasCrown", "(?:the )?(?:player|person|one|guy|someone) (?:with|holding|wearing|carrying|who has|who holds|that has|that holds) (?:the )?crown|whoever (?:has|holds|is holding|wears|is wearing|carries|got) (?:the )?crown|(?:the )?crown ?holders?|(?:the )?holder|(?:the )?(?:king|queen|leader|captain|champion|ruler|boss|monarch|top player|first place|winner)|crown (?:wala|wale|waala|waale|wali|waali)|raja|rani|(?:the )?crown"],
-  ["isLast", "(?:the )?(?:player |person |one )?(?:in )?last place(?: player)?|(?:the )?losers?|(?:the )?losing (?:player|players)|(?:the )?(?:bottom|lowest|worst)(?: scoring| ranked)?(?: player| one)?|whoever is (?:losing|last|behind)|haar(?:ne)? wal[ae]|sabse peeche|last wal[ae]"],
+  ["isLast", "(?:the )?(?:player |person |one )?(?:in )?last place(?: player)?|(?:the )?losers?|(?:the )?losing (?:player|players)|(?:the )?(?:bottom|lowest|worst)(?: scoring| ranked)?(?: player| one)?|whoever is (?:losing|last|behind)|haar(?:ne)? wal[ae]|sabse peeche|last wal[ae]|peeche wal[ae]|underdogs?|losing|last"],
   ["relative", "whoever|anyone who|anybody who|any player who|a player who|players (?:who|that)|the player (?:who|that)|someone who|those who|people who|jo(?: bhi)?"],
-  ["others", "everyone else|everybody else|all (?:the )?others|the others|others|other players|the other players?|the other one|opponents?|enem(?:y|ies)|rivals?|the rest|baa?ki(?: sab| sabko| log| players?)?|dusr\\w*|doosr\\w*"],
-  ["everyone", "everyone|everybody|all (?:the )?players|all of them|every player|each player|both players|all|(?:the )?players|sab(?:ko| ko| log|hi)?|sabhi|har (?:player|koi)|saa?re"],
+  ["others", "(?:everyone|everybody|all|every player|all players|sab|sabhi)(?: else)? (?:except(?: for)?|but not|but|besides|other than|apart from)|except(?: for)?|but not|besides|other than|apart from|ke (?:alawa|alava|siwa|siva)(?: sab\\w*| baa?ki)?|chhod ?(?:kar|ke)(?: sab\\w*)?|everyone else|everybody else|all (?:the )?others|the others|others|other players|the other players?|the other one|opponents?|enem(?:y|ies)|rivals?|the rest|baa?ki(?: sab| sabko| log| players?)?|dusr\\w*|doosr\\w*"],
+  ["everyone", "everyone|everybody|all (?:the )?players|all of them|every player|each player|both players|all|(?:the )?players|sab(?:ko| ko| log|hi|ka|ki|ke)?|sabhi|har (?:player|koi)|saa?re"],
   ["generic", "someone|somebody|anyone|anybody|a player|any player|koi(?: bhi)?(?: player)?|people"],
-  ["self", "you|your|yourself|they|them|their|themselves|he|him|his|she|her|i|me|my|myself|that player|the player|wo|woh|vo|usko|unko|unhe|khud(?: ko)?|apne aap"],
+  ["self", "you|your|yourself|they|them|their|themselves|he|him|his|she|her|i|me|my|myself|that player|the player|wo|woh|vo|use|usko|uske|uska|unko|unke|unhe|khud(?: ko)?|apne aap"],
 ];
 const PRONOUNS = new Set(["they", "them", "he", "him", "she", "her", "their", "his", "wo", "woh", "vo"]);
 // Words that may sit between an actor and its trigger verb ("the king *who* jumps", "koi *bhi* jump").
@@ -207,7 +246,8 @@ const fail = (error) => ({ ok: false, error });
 
 export function parse(input) {
   if (typeof input !== "string" || !input.trim()) return fail("Type a rule first.");
-  const t = new Text(normalize(input));
+  const normal = normalize(input);
+  const t = new Text(normal.s);
 
   if (t.has("points?|scores?|kills?|killing|health|damage|lives|hp")) {
     return fail("Rules can't change scores or points. Try speed, size, gravity, jumping or launching.");
@@ -247,8 +287,7 @@ export function parse(input) {
   const by = t.take(`by ${NUM}( ?%| percent)?`)[0];
   if (by) explicit = Number(by.m[1]) / (by.m[2] ? 100 : 1);
 
-  const weak = t.take(WEAK).length > 0;
-  const strong = t.take(STRONG).length > 0;
+  const { weak, strong } = normal;
 
   for (const [dir, src] of JUMP_POWER) {
     for (const { m, start } of t.take(src, true)) {
@@ -394,6 +433,12 @@ export function parse(input) {
   return build(when, null, condition, target);
 
   function build(whenType, secs, cond, tgt) {
+    // Never drop a word silently: every word left over must be one that can't change the rule.
+    for (const [i, word] of normal.words.entries()) {
+      if (!t.free(word.start, word.end) || HARMLESS.has(word.w)) continue;
+      if (/^\d/.test(word.w) && /^(?:players?|people|log)$/.test(normal.words[i + 1]?.w ?? "")) continue;
+      return fail(`I don't understand '${word.orig}'. Try saying it another way.`);
+    }
     const amount = explicit ?? (isStrong ? 0.5 : weak ? 0.1 : 0.2);
     const action = { type, target: tgt };
     if (stat) action.amount = dir * amount;
@@ -411,6 +456,20 @@ export function parse(input) {
     };
   }
 }
+
+// Words that may be left over without changing a rule. Negations and limits such as "not",
+// "except", "unless", "only if" and "less" are deliberately absent: if no pattern used them,
+// the rule would silently mean the opposite, so the parser names them instead.
+const MEANINGFUL = new Set("not no nahi mat never except unless but without dont doesnt didnt isnt arent wasnt cant cannot wont less least besides instead".split(" "));
+const HARMLESS = new Set([...STOP, ...`
+player players person people one ones guy guys someone somebody anyone anybody everything game round match
+youre theyre hes shes im ive thats whos lets please also again other another each every time times
+moment instant immediately instantly suddenly automatically right away same ka ke ki ko kare karo karne
+kar karna karte karta karti kiya hota hoti hote ho hojaye hojao jaye jaega jayega jao jaana diya dena
+de dijiye tab tabhi jab jabhi bhi wala wale wali waala waale waali log logo mein main me pe par se
+ok okay hey hi yo lol lmao haha please pls want wants wanna need needs think guess fun funny cool nice
+now maybe yeah yes idk bro dude guys yaar bhai
+`.trim().split(/\s+/)].filter((w) => !MEANINGFUL.has(w)));
 
 function label(type) {
   return { jumpPower: "jump height", dropCrown: "drop the crown" }[type] ?? type;

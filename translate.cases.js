@@ -24,6 +24,7 @@ export const ERROR_KINDS = {
   who: "Who should this affect?",
   others: "Everyone else than whom?",
   targetrole: "Rules can only affect",
+  unknown: "I don't understand",
 };
 
 export const DEV = [
@@ -130,6 +131,41 @@ export const HELDOUT = [
   ["when you touch a wall get launched sideways", "!launchdir"],
   ["the leader jumps much higher when touching a wall", "touchWall hasCrown jumpPower+ self"],
   ["everyone gets fast", "!when"],
+];
+
+// HELDOUT2 was written after the first held-out run and before the fixes that followed it,
+// then frozen with a checksum. Like HELDOUT, it is only reported, never tuned against.
+export const HELDOUT2 = [
+  ["every 4 seconds the player without a crown gets bigger", "every:4 noCrown size+ self"],
+  ["when you smack into a wall you shrink", "touchWall always size- self"],
+  ["the leader gets way slower every 2 seconds", "every:2 hasCrown speed- self"],
+  ["Every time someone jumps, the king gets launched up", "jump always launch:up crownHolder"],
+  ["every 3 secs everybody bounces a bit more", "every:3 always bounce+ self"],
+  ["when the crown holder lands everyone else gets heavier", "land hasCrown gravity+ others"],
+  ["make players without the crown faster when they touch a wall", "touchWall noCrown speed+ self"],
+  ["har 5 second mein raja ko teleport kar do", "every:5 hasCrown teleport self"],
+  ["jab bhi koi land kare, sab chhote ho jaye", "land always size- everyone"],
+  ["the last place player grows when they jump", "jump isLast size+ self"],
+  ["while in the air, touching a wall freezes you", "touchWall isAirborne freeze self"],
+  ["every second the player who isn't the king gets faster", "every:1 noCrown speed+ self"],
+  ["if anyone bumps into you, you both swap", "touchPlayer always swap self"],
+  ["when you jump, the crown holder drops the crown", "jump always dropCrown crownHolder"],
+  ["launch everyone else to the left whenever you land", "land always launch:left others"],
+  ["every 2 seconds launch the loser upward", "every:2 isLast launch:up self"],
+  ["jumping makes you heavier by 0.5", "jump always gravity+0.5 self"],
+  ["the king gets faster", "!when"],
+  ["whenever someone jumps", "!what"],
+  ["every 20 seconds the leader grows", "!timer"],
+  ["when you touch a wall you get launched backwards", "!launchdir"],
+  ["every 2 seconds everyone gets bigger and heavier", "!oneeffect"],
+  ["everyone shrinks unless they have the crown every second", "every:1 noCrown size- self"],
+  ["touching another player makes the leader slow", "touchPlayer always speed- crownHolder"],
+  ["the champion bounces less when he lands", "land hasCrown bounce- self"],
+  ["when the loser touches a wall everyone else freezes for half a second", "touchWall isLast freeze:0.5 others"],
+  ["every second, if you're in the air, you get pushed down", "every:1 isAirborne launch:down self"],
+  ["jab bhi koi takraye, crown wala gayab ho jaye", "touchPlayer always teleport crownHolder"],
+  ["when someone hits a wall the queen gets tiny", "touchWall always size- crownHolder"],
+  ["the player in first place gets smaller every 3 seconds", "every:3 hasCrown size- self"],
 ];
 
 // Turn a translate() result into the expected-format string, at the precision `expected` asks for.
