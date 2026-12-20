@@ -11,15 +11,17 @@ canvas { width: 100%; height: 100%; display: block; }
 #writing { position: absolute; top: 14%; left: 50%; transform: translate(-50%, -50%); font-size: clamp(18px, 2.5vw, 34px); font-weight: 800;
   color: #7cf6ff; text-shadow: 0 0 12px #7cf6ff; animation: pulse 0.8s ease-in-out infinite alternate; }
 @keyframes pulse { from { opacity: 0.45; } to { opacity: 1; } }
-@keyframes pop { from { transform: translate(-50%, -50%) scale(0.6); opacity: 0; } to { transform: translate(-50%, -50%) scale(1); opacity: 1; } }
-#banner { position: absolute; top: 30%; left: 50%; transform: translate(-50%, -50%); text-align: center;
-  padding: 20px 36px; background: rgba(18, 8, 42, 0.88); border: 3px solid #ffd21f; border-radius: 14px; max-width: 80%;
-  box-shadow: 0 0 40px rgba(255, 210, 31, 0.5); animation: pop 0.25s ease-out; }
+@keyframes pop { from { transform: translateX(-50%) scale(0.6); opacity: 0; } to { transform: translateX(-50%) scale(1); opacity: 1; } }
+/* Just under the scores and between the rules list and the room panel, so the middle of the arena
+   (crown, platforms, flashes) stays visible while a new rule is announced. */
+#banner { position: absolute; top: 10%; left: 50%; transform: translateX(-50%); transform-origin: top center; text-align: center;
+  padding: 6px 18px 8px; background: rgba(18, 8, 42, 0.88); border: 2px solid #ffd21f; border-radius: 10px; width: max-content; max-width: 38%;
+  box-shadow: 0 0 24px rgba(255, 210, 31, 0.45); animation: pop 0.2s ease-out; z-index: 2; }
 #banner { overflow-wrap: anywhere; }
-#bannerName { font-size: clamp(28px, 4.5vw, 64px); font-weight: 900; color: #ffd21f; text-transform: uppercase; letter-spacing: 1px; }
-#bannerSummary { font-size: clamp(16px, 2vw, 28px); margin-top: 6px; }
-#bannerHint { font-size: clamp(14px, 1.6vw, 22px); margin-top: 8px; color: #7cf6ff; }
-#bannerSource { display: inline-block; margin-top: 8px; font-size: 13px; padding: 2px 8px; border: 1px solid currentColor; border-radius: 99px; opacity: 0.7; }
+#bannerName { font-size: clamp(16px, 2.2vw, 30px); font-weight: 900; color: #ffd21f; text-transform: uppercase; letter-spacing: 1px; }
+#bannerSummary { font-size: clamp(12px, 1.3vw, 17px); margin-top: 2px; }
+#bannerHint { font-size: clamp(11px, 1.1vw, 15px); margin-top: 4px; color: #7cf6ff; }
+#bannerSource { display: inline-block; margin-top: 4px; font-size: 11px; padding: 2px 8px; border: 1px solid currentColor; border-radius: 99px; opacity: 0.7; }
 #ruleForm { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; flex-wrap: wrap; gap: 8px; width: min(600px, 90%); }
 #ruleExamples { flex-basis: 100%; display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
 #ruleForm #ruleExamples .example { font-size: 13px; padding: 3px 10px; border-radius: 99px; border: 1px solid #7cf6ff; background: rgba(10, 4, 24, 0.8); color: #7cf6ff; font-weight: 400; cursor: pointer; }
@@ -28,7 +30,7 @@ canvas { width: 100%; height: 100%; display: block; }
 #ruleForm button { font-size: 16px; padding: 8px 14px; border-radius: 8px; border: 0; background: #ffd21f; font-weight: 700; cursor: pointer; }
 [hidden] { display: none !important; }
 #status { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); font-size: 14px; opacity: 0.8; }
-#banner.error { border-color: #ff3b6b; box-shadow: 0 0 40px rgba(255, 59, 107, 0.5); }
+#banner.error { border-color: #ff3b6b; box-shadow: 0 0 24px rgba(255, 59, 107, 0.45); }
 #banner.error #bannerName { color: #ff3b6b; }
 #home, #message { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 14px; background: #0d0b1a; text-align: center; z-index: 5; }

@@ -288,7 +288,7 @@ test("eviction preserves surviving stats in clamp order and cancels only owned f
   runRules("jump", p, s);
   runRules("land", p, s);
   runRules("touchWall", q, s);
-  assert.equal(p.bounce, 1);
+  assert.equal(p.bounce, 0.8);
   addRule(s, wall);
   assert.deepEqual([p.bounce, p.speed, p.frozenUntil], [.4, 1.3, 60]);
   addRule(s, wall);

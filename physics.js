@@ -14,6 +14,7 @@ export const GRAVITY = 1800;     // px/s² at gravity 1
 export const JUMP = 700;         // px/s at jumpPower 1
 export const MAX_V = 1200;       // |vx| and |vy| cap
 export const MIN_BOUNCE = 120;   // px/s: a rebound slower than this just stops, so bouncing always settles
+export const MAX_BOUNCE = 0.8;   // each rebound loses at least 20% of its speed, so a player always comes to rest
 export const LIMITS = { gravity: [0.2, 3], speed: [0.3, 3], jumpPower: [0.3, 3], size: [0.5, 2.5] };
 // Slots 0-1 start on the floor; 2-3 on the side platforms, clear of the rule text box.
 export const SPAWN_X = [90, W - 90 - BASE, 254, 674];
@@ -73,9 +74,9 @@ export function settle(state) {
   for (const p of state.players) fitPlayer(p);
 }
 
-// A rebound at the player's bounce (0-1); too slow a rebound stops instead.
+// A rebound at the player's bounce (0-0.8); too slow a rebound stops instead.
 function rebound(v, p) {
-  const out = Math.abs(v) * (p.bounce || 0);
+  const out = Math.abs(v) * clampNum(p.bounce, 0, MAX_BOUNCE, 0);
   return out >= MIN_BOUNCE ? out : 0;
 }
 

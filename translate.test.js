@@ -57,6 +57,25 @@ test("words that would change the rule are named, never dropped", async () => {
   }
 });
 
+test("a player named in the trigger is the condition or the touched player, never the target", async () => {
+  // Named before the trigger verb (active or passive): the condition.
+  const rules = [
+    ["when the loser jumps the king gets heavier", "jump isLast gravity+ crownHolder"],
+    ["when the loser jumps he gets heavier", "jump isLast gravity+ self"],
+    ["when the king gets bumped he shrinks", "touchPlayer hasCrown size- self"],
+    ["when the king bumps into someone he teleports", "touchPlayer hasCrown teleport self"],
+    ["when you get hit you freeze", "touchPlayer always freeze self"],
+  ];
+  for (const [text, expected] of rules) assert.equal(describeResult(await translate(text), expected), expected, text);
+  // The player being touched can't be checked: an error, never a rule about them.
+  for (const text of ["bumping the king teleports you", "touching the loser makes you faster",
+    "when the king bumps the loser he grows", "jab koi raja se takraye to use gayab kar do"]) {
+    const result = await translate(text);
+    assert.equal(result.ok, false, text);
+    assert.match(result.error, /^Rules can't check who gets touched/, text);
+  }
+});
+
 test("jumping over a wall is not touching it: it gives an error, not a rule", async () => {
   for (const text of ["jump over a wall", "when you jump over a wall you get faster", "jumping over a wall makes you faster"]) {
     const result = await translate(text);

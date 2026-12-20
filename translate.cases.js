@@ -25,6 +25,7 @@ export const ERROR_KINDS = {
   others: "Everyone else than whom?",
   targetrole: "Rules can only affect",
   unknown: "I don't understand",
+  touched: "Rules can't check who gets touched",
 };
 
 export const DEV = [

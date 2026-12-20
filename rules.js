@@ -1,6 +1,6 @@
 import { parse } from "./parser.js";
 
-const limits = { gravity: [0.2, 3], speed: [0.3, 3], jumpPower: [0.3, 3], size: [0.5, 2.5], bounce: [0, 1] };
+const limits = { gravity: [0.2, 3], speed: [0.3, 3], jumpPower: [0.3, 3], size: [0.5, 2.5], bounce: [0, 0.8] };
 const queued = ["teleport", "swap", "dropCrown"];
 const actions = [...Object.keys(limits), "launch", "freeze", ...queued];
 const triggers = ["every", "jump", "touchWall", "land", "touchPlayer"];

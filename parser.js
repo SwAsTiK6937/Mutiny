@@ -208,11 +208,14 @@ const DIRECTIONS = {
   bad: "sideways|away|back(?:wards?)?|forwards?|across|aside",
 };
 
+// Nouns for a role, so "touching the loser" reads as touching a player.
+const ROLE_NOUNS = "king|queen|leader|captain|champion|ruler|boss|winner|crown|holder|loser|losers|underdog|raja|rani";
+
 const TRIGGERS = [
   // Order matters: landing before walls before player contact before jumping.
   ["land", "lands?|landing|landed|touch(?:es|ing|ed)? (?:the )?(?:ground|floor)|hit(?:s|ting)? (?:the )?(?:ground|floor)|zameen"],
   ["touchWall", "(?:touch(?:es|ing|ed)?|hit(?:s|ting)?|bump(?:s|ing|ed)? into|runs? into|running into|slam(?:s|ming)? into|crash(?:es|ing)? into|reach(?:es|ing)?) (?:a |the |any )?(?:walls?|deewa+r|diwa+r)|(?:walls?|deewa+r|diwa+r) (?:ko |se |pe |par )?(?:touch|chhu|hit|takra)\\w*|walls?|deewa+r|diwa+r"],
-  ["touchPlayer", "(?:touch(?:es|ing|ed)?|bump(?:s|ing|ed)?(?: into)?|hit(?:s|ting)?|tag(?:s|ging|ged)?|runs? into|running into|crash(?:es|ing)? into|collide(?:s|d)? with|knock(?:s|ing)? into) (?:another|other|an?|any|the other|a different)? ?(?:players?|opponents?|enem(?:y|ies)|rivals?|each other|one another|someone|somebody|anyone|anybody|person|you|me|him|her|them)|players? touch(?:es)?|collid(?:e|es|ed|ing)|collisions?|takra\\w*|bump(?:s|ed|ing)?|tagged"],
+  ["touchPlayer", "(?:touch(?:es|ing|ed)?|bump(?:s|ing|ed)?(?: into)?|hit(?:s|ting)?|tag(?:s|ging|ged)?|runs? into|running into|crash(?:es|ing)? into|collide(?:s|d)? with|knock(?:s|ing)? into) (?:another|other|an?|any|the other|a different)? ?(?:players?|opponents?|enem(?:y|ies)|rivals?|each other|one another|someone|somebody|anyone|anybody|person|you|me|him|her|them)|players? touch(?:es)?|(?:gets?|got|getting|is|was) (?:touched|bumped|hit|tagged)|collid(?:e|es|ed|ing)|collisions?|takra\\w*|(?:touch(?:es|ing|ed)?|bump(?:s|ing|ed)?(?: into)?|hit(?:s|ting)?|tag(?:s|ging|ged)?)(?= (?:the |a |an )?(?:" + ROLE_NOUNS + ")\\b)|bump(?:s|ed|ing)?|tagged"],
   ["jump", "jump(?:s|ing|ed)?|hop(?:s|ping|ped)?|leap(?:s|ing)?|kood\\w*|kud(?:e|na|ne|ta|te|ti)"],
 ];
 
@@ -231,7 +234,11 @@ const ROLES = [
 ];
 const PRONOUNS = new Set(["they", "them", "he", "him", "she", "her", "their", "his", "wo", "woh", "vo"]);
 // Words that may sit between an actor and its trigger verb ("the king *who* jumps", "koi *bhi* jump").
-const FILLER = new Set(["who", "that", "is", "does", "will", "ever", "the", "a", "an", "bhi", "ne", "ko", "jab", "when", "first", "also", "just"]);
+// "gets"/"is" let a passive trigger keep its actor: "when the king gets bumped" = the king touches someone.
+const FILLER = new Set(["who", "that", "is", "does", "will", "ever", "the", "a", "an", "bhi", "ne", "ko", "jab", "when", "first", "also", "just", "gets", "get", "got", "getting"]);
+
+// Words that may sit between a touching verb and the player touched ("bumps *into the* king").
+const OBJECT_FILLER = new Set(["the", "a", "an", "into", "with", "against", "on"]);
 
 const NAMES = {
   gravity: ["Featherweight", "Heavyweight"], speed: ["Slowdown", "Speed"], jumpPower: ["Short Hop", "Super Jump"],
@@ -392,6 +399,26 @@ export function parse(input) {
     if (gap.length === 0) actor = m;
   }
   if (actor) rest = rest.filter((m) => m !== actor);
+
+  // The player being touched ("bumping the king", "touches the loser", "raja se takraye") belongs to
+  // the trigger: it is the other player, never the target. Rules check only the player who touches,
+  // so a role named here can't become the condition either: ask instead of guessing.
+  if (when === "touchPlayer") {
+    // Only a trigger that ends on its verb ("bumping", "bumps into") can have its object after it;
+    // "bumps into someone" already names who is touched.
+    const phrase = t.s.slice(trigger.start, trigger.end);
+    // A passive trigger ("the king gets bumped") has no object: who is touched is its subject.
+    const passive = /^(?:gets?|got|getting|is|was) /.test(phrase) ||
+      (actor && t.between(actor.end, trigger.start).some((w) => /^(?:gets?|got|getting|is|was)$/.test(w)));
+    const endsOnVerb = !passive && /(?:^|\s)(?:touch\w*|bump\w*|hit\w*|tag\w*|into|with)$/.test(phrase);
+    const touched = rest.filter((m) =>
+      (endsOnVerb && m.start >= trigger.end && t.between(trigger.end, m.start).every((w) => OBJECT_FILLER.has(w))) ||
+      (m.end <= trigger.start && ["se", "ko"].includes(t.between(m.end, trigger.start).join(" "))));
+    if (touched.some((m) => roleKinds.includes(m.kind))) {
+      return fail("Rules can't check who gets touched, only who does the touching. Try \"when the king touches someone, he teleports\".");
+    }
+    rest = rest.filter((m) => !touched.includes(m));
+  }
 
   let impliedSelf = false;
   if (actor && roleKinds.includes(actor.kind)) {

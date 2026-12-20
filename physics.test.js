@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   createState, step, settle, spawnPlayer, overlaps, touchesBox,
-  W, WALL, FLOOR, PLATFORMS, BASE, RUN, JUMP, LIMITS, MAX_V, MIN_BOUNCE,
+  W, WALL, FLOOR, PLATFORMS, BASE, RUN, JUMP, LIMITS, MAX_V, MIN_BOUNCE, MAX_BOUNCE,
 } from "./physics.js";
 
 const DT = 1 / 30;
@@ -323,6 +323,26 @@ test("bounce: landing rebounds at bounce times the impact speed, and always sett
   run(w, 1, {});
   assert.equal(q.x, WALL);
   assert.ok(q.vx > MIN_BOUNCE, `vx ${q.vx}`);
+});
+
+test("bounce is capped at 0.8, so even bounce 1 or more comes to rest", () => {
+  assert.equal(MAX_BOUNCE, 0.8);
+  for (const bounce of [0.8, 1, 5]) {
+    const s = createState(1), p = s.players[0];
+    Object.assign(p, { bounce, y: 200, onGround: false }); // low enough to land below the 1200 px/s cap
+    let impact = null, rebound = null;
+    for (let i = 0; i < 90 && rebound === null; i++) {
+      const before = p.vy;
+      run(s, 1, {});
+      if (p.onGround) { impact = before + 1800 * DT; rebound = p.vy; }
+    }
+    near(rebound, -0.8 * impact, 1e-6);
+    let rested = -1;
+    for (let i = 0; i < 30 * 30 && rested < 0; i++) { run(s, 1, {}); if (p.onGround && p.vy === 0) rested = i; }
+    assert.ok(rested >= 0, `bounce ${bounce} came to rest`);
+    run(s, 30, {});
+    assert.deepEqual([p.vy, p.onGround, bottom(p)], [0, true, FLOOR], `bounce ${bounce} stays at rest`);
+  }
 });
 
 test("a frozen player can't run or jump until frozenUntil, but still falls", () => {

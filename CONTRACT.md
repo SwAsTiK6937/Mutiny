@@ -31,7 +31,7 @@ Mutates state in place. Pass elapsed seconds as `dt` (normally `1 / 30`). Inputs
 2. `settle(state)` refits all players, clamps multipliers and both velocities, and resizes around the feet.
 3. Each pair of players that starts overlapping this step calls `onEvent("touchPlayer", a, b)` and then `onEvent("touchPlayer", b, a)`, with `a` earlier in `state.players`. A pair fires again only after it has stopped overlapping. Players pass through each other; touching means overlapping, not sharing an edge. If any pair fired, players are settled again.
 
-**Bounce.** On the floor, a platform, the ceiling or a side wall, the speed into the surface becomes `bounce` times that speed back out. A rebound slower than 120 px/s (`MIN_BOUNCE`) stops instead, so bouncing always settles. A landing that rebounds still counts as grounded for that tick: it fires `land`, and a held jump jumps on the next tick. Each bounce off the ground is a new landing.
+**Bounce.** On the floor, a platform, the ceiling or a side wall, the speed into the surface becomes `bounce` times that speed back out. Bounce is capped at 0.8 (`MAX_BOUNCE`), in the engine and again in physics, so every rebound loses at least a fifth of its speed and a player always comes to rest. A rebound slower than 120 px/s (`MIN_BOUNCE`) stops instead, so bouncing always settles. A landing that rebounds still counts as grounded for that tick: it fires `land`, and a held jump jumps on the next tick. Each bounce off the ground is a new landing.
 
 **Freeze.** While `state.tick < player.frozenUntil` the player ignores input: no running (`vx` is held at 0) and no jumping. Gravity still applies, so a player frozen in mid-air falls.
 
@@ -95,7 +95,7 @@ For these actions, add a finite signed `do.amount` and clamp the result after ea
 | `"speed"` | −2.7 to 2.7 | 0.3–3 |
 | `"jumpPower"` | −2.7 to 2.7 | 0.3–3 |
 | `"size"` | −2 to 2 | 0.5–2.5 |
-| `"bounce"` | −1 to 1 | 0–1 |
+| `"bounce"` | −0.8 to 0.8 | 0–0.8 |
 
 - `"launch"` takes `vx` and `vy` instead of `amount`. It sets each velocity within ±1200 px/s and clears `onGround`.
 - `"freeze"` takes a positive `amount` in seconds (default 1, maximum 2), rounded up to whole ticks. It sets `frozenUntil`. A freeze cannot be extended or reapplied until three seconds after it ends.
@@ -147,7 +147,7 @@ When the oldest rule drops out, the engine restores each player's initial stats 
 | `swap` | swap, switch places, trade places, jagah badal |
 | `dropCrown` | drops the crown, loses the crown, the crown falls |
 
-**Who is affected.** On a timed rule, a named role becomes the condition and the target is `self`, because a timer runs once per matching player ("every 2 seconds the king shrinks" is `every 2 hasCrown size self`; "everyone" also maps to `self`). "Everyone else" on a timed rule needs a role to be "else" from. On an event rule, the role right before the trigger verb is the condition ("when the king jumps", "jo bhi jump kare"). A pronoun such as "he" after a named role refers to that role, and a role at the start of the sentence is both the condition and the target when the trigger comes after the effect ("the leader jumps higher when touching a wall"). Other mentions are the target: the crown holder becomes `crownHolder`, or `self` when the condition is already `hasCrown`.
+**Who is affected.** On a timed rule, a named role becomes the condition and the target is `self`, because a timer runs once per matching player ("every 2 seconds the king shrinks" is `every 2 hasCrown size self`; "everyone" also maps to `self`). "Everyone else" on a timed rule needs a role to be "else" from. On an event rule, the role right before the trigger verb is the condition ("when the king jumps", "jo bhi jump kare"). A pronoun such as "he" after a named role refers to that role, and a role at the start of the sentence is both the condition and the target when the trigger comes after the effect ("the leader jumps higher when touching a wall"). On a touching trigger, the player being touched ("bumping the king") belongs to the trigger, never the target; rules can only check the player who touches, so naming a role there is an error. A passive trigger keeps its subject as the condition ("when the king gets bumped" = the king touches someone). Other mentions are the target: the crown holder becomes `crownHolder`, or `self` when the condition is already `hasCrown`.
 
 **Amounts.** Stats change by ±0.2, ±0.5 when strong ("a lot", "much", "bahut", huge, tiny, barely) or ±0.1 when weak ("slightly", "a bit", "thoda"); "by 0.3" or "by 30%" sets it exactly. Launch speed is 800 px/s per direction, 1200 strong, 400 weak. Freeze lasts 1 second, 2 strong, 0.5 weak, or "for N seconds" up to 2. Names join a context and an effect, for example "Crown Heavyweight" or "Wall Launch".
 
@@ -171,6 +171,7 @@ When the oldest rule drops out, the engine restores each player's initial stats 
 | No target, or only "someone" | `Who should this affect?` |
 | "Everyone else" on a timed rule with no role | `Everyone else than whom?` |
 | A target that is not a valid target (the loser, players without the crown) | `Rules can only affect you, everyone, everyone else or the crown holder.` |
+| A role as the player being touched ("bumping the king", "touching the loser", "raja se takraye") | `Rules can't check who gets touched, only who does the touching.` |
 | A word left over that no pattern used and that could change the rule | `I don't understand '<word>'. Try saying it another way.` |
 
 **No silent guesses.** Before returning a rule, the parser checks every word no pattern used. Filler such as "the", "make", "please", "kar do" or "ok" may be left over. Anything else stops the rule with `I don't understand '<word>'.`, quoting the word exactly as typed, apostrophe and case included ("isn't"). This includes negations, limits and words of time or place that no pattern handles: "not", "less", "unless", "except", "only", "twice", "once", "over", "under", "before", "after", "until", "while" and "near". So "jump over a wall" is an error, not a wall rule; "once a second", "twice a second" and "while in the air" still work, because those phrases are matched whole. A wrong rule is worse than an error. This check runs only when every other part was found, so missing parts still get the more specific errors above.

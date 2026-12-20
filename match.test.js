@@ -28,6 +28,17 @@ const hit = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a
 const seeded = (seed) => () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
 const giveCrownTo = (r, p) => { for (const q of r.state.players) q.hasCrown = q === p; r.crown.holderId = p.id; };
 
+test("the engine caps bounce at 0.8: a +1 rule gives 0.8, and two of them stay at 0.8", () => {
+  const r = room(2);
+  add(r, "jump", "always", { type: "bounce", target: "self", amount: 1 });
+  assert.equal(r.state.rules[0].do.amount, 0.8, "the rule's amount is clamped to the range");
+  const [p] = r.state.players;
+  for (let i = 0; i < 2; i++) { ticks(r, 1, { [p.id]: { jump: true } }); ticks(r, 120); }
+  assert.equal(p.bounce, 0.8);
+  assert.equal(p.onGround, true);
+  assert.equal(p.vy, 0, "and the player came to rest");
+});
+
 test("isLast marks every player on the lowest score, ties included, with 2 to 4 players", () => {
   for (const count of [2, 3, 4]) {
     const r = room(count);
