@@ -1,4 +1,4 @@
-import { parse } from "./parser.js";
+import { parse, fromParts } from "./parser.js";
 
 const limits = { gravity: [0.2, 3], speed: [0.3, 3], jumpPower: [0.3, 3], size: [0.5, 2.5], bounce: [0, 0.8] };
 const queued = ["teleport", "swap", "dropCrown"];
@@ -244,4 +244,11 @@ export async function translate(text) {
   const parsed = parse(Array.from(text.trim()).slice(0, 120).join(""));
   if (!parsed.ok) return { ...invalid(parsed.error), source: "parser" };
   return { ...validateRule(parsed.rule), source: "parser" };
+}
+
+// The rule builder's dropdown choices become rules the same way, with source "builder".
+export async function buildRule(parts) {
+  const built = fromParts(parts);
+  if (!built.ok) return { ...invalid(built.error), source: "builder" };
+  return { ...validateRule(built.rule), source: "builder" };
 }

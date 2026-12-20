@@ -3,17 +3,20 @@ import http from "http";
 import os from "os";
 import { randomUUID, randomInt } from "crypto";
 import { WebSocketServer } from "ws";
-import { PREWRITTEN, addRule, translate } from "./rules.js";
-import { W, H, WALL, FLOOR, PLATFORMS, BASE, createState, createPlayer, spawnPlayer } from "./physics.js";
+import { PREWRITTEN, addRule, translate, buildRule } from "./rules.js";
+import { BUILDER } from "./parser.js";
+import { W, H, WALL, FLOOR, PLATFORMS, BASE, createState, createPlayer } from "./physics.js";
 import { createCrown, dropCrownHome, tickMatch } from "./match.js";
+import * as flow from "./flow.js";
 
 const PORT = Number(process.env.PORT) || 3000;
 
 // ---- Settings (arena and movement live in physics.js; crown, events and the tick in match.js) ----
 const MAX_PLAYERS = 4;
 const COLORS = ["#ff3b6b", "#2fd3ff", "#4dff7a", "#ff9f1c"]; // Red, Blue, Green, Orange
-const RULE_COOLDOWN_MS = 10000;
 const MAX_RULE_CHARS = 120;
+// MUTINY_TIME_SCALE=0.1 makes every match timer 10x shorter (for testing). Timers live in flow.js.
+const TIME_SCALE = Number(process.env.MUTINY_TIME_SCALE) || 1;
 const REJOIN_GRACE_MS = 10000;   // a refreshed page gets its old slot back within this time
 const EMPTY_ROOM_MS = 60000;     // an empty room is deleted after this long
 const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
@@ -40,9 +43,11 @@ function createRoom() {
     crown: createCrown(),
     slots: Array(MAX_PLAYERS).fill(null),
     inputs: new Map(),     // player id -> { left, right, jump }
-    lastRuleAt: new Map(), // player id -> ms of last successful rule
-    writing: new Map(),    // player id -> name, while translate runs
-    matchGen: 0,           // bumped by reset; late translate results from before are dropped
+    flow: flow.createFlow({
+      roundSeconds: flow.ROUND_SECONDS * TIME_SCALE,
+      writeSeconds: flow.WRITE_SECONDS * TIME_SCALE,
+      vetoSeconds: flow.VETO_SECONDS * TIME_SCALE,
+    }),
     hostSlot: null,        // slot index of the host
     emptySince: Date.now(),
   };
@@ -51,17 +56,6 @@ function createRoom() {
 }
 
 const connected = (s) => s && s.ws;
-
-function resetMultipliers(p) {
-  Object.assign(p, { gravity: 1, speed: 1, jumpPower: 1, size: 1, bounce: 0, frozenUntil: 0 });
-}
-
-function enterMatch(room, i) {
-  const p = room.slots[i].player;
-  spawnPlayer(p, i);
-  room.inputs.set(p.id, { left: false, right: false, jump: false });
-  if (!room.state.players.includes(p)) room.state.players.push(p);
-}
 
 // Returns the slot index for a new connection, or -1 if the room is full.
 function claimSlot(room, ws, token) {
@@ -83,12 +77,13 @@ function claimSlot(room, ws, token) {
   room.slots[i].ws = ws;
   room.emptySince = null;
   if (room.hostSlot === null) room.hostSlot = i;
-  enterMatch(room, i);
+  flow.joinPlayer(room, i); // plays now, or watches until the next match
   return i;
 }
 
 function forget(room, id) {
-  room.inputs.delete(id); room.lastRuleAt.delete(id); room.writing.delete(id);
+  broadcastAll(room, flow.removePlayer(room, id, room.state.tick));
+  room.inputs.delete(id);
 }
 
 function leaveMatch(room, i) {
@@ -118,7 +113,7 @@ function sweepRooms() {
       }
     }
     if (room.emptySince !== null && now - room.emptySince >= EMPTY_ROOM_MS) {
-      room.matchGen++; // drop any translation still in flight
+      room.flow.gen++; // drop any rule still being checked
       rooms.delete(room.code);
     }
   }
@@ -129,37 +124,8 @@ function hostId(room) {
   return s ? s.player.id : null;
 }
 
-function resetMatch(room) {
-  room.matchGen++;
-  room.state.rules.splice(0, room.state.rules.length);
-  room.lastRuleAt.clear();
-  room.writing.clear();
-  dropCrownHome(room);
-  room.crown.lastTransferTick = -999;
-  room.slots.forEach((s, i) => {
-    if (!s) return;
-    s.player.score = 0;
-    resetMultipliers(s.player);
-    spawnPlayer(s.player, i);
-  });
-  broadcast(room, { type: "reset" });
-}
-
 // ---- Rules ----
-// Players (by id) who may write a rule right now: the host, or the lowest score (ties: all)
-// off cooldown; never while their last rule is still translating.
-function writers(room) {
-  const { players } = room.state;
-  if (!players.length) return [];
-  const low = Math.min(...players.map((p) => p.score));
-  const now = Date.now(), host = hostId(room);
-  return players
-    .filter((p) => p.id === host ||
-      (p.score === low && now - (room.lastRuleAt.get(p.id) || 0) >= RULE_COOLDOWN_MS))
-    .filter((p) => !room.writing.has(p.id))
-    .map((p) => p.id);
-}
-
+// The host's test keys 1-3: add a ready-made rule straight away, in any phase.
 function landRule(room, rule, source, byName) {
   let res;
   try { res = addRule(room.state, rule); } catch (e) { console.error("addRule error:", e); return false; }
@@ -169,61 +135,72 @@ function landRule(room, rule, source, byName) {
 }
 
 // Only reply to the one connection (nothing started, so nothing for others to clear).
-function reject(ws, error) {
-  if (ws.readyState === 1) ws.send(JSON.stringify({ type: "ruleFailed", error }));
+function reject(ws, error, type = "ruleFailed") {
+  if (ws.readyState === 1) ws.send(JSON.stringify({ type, error }));
 }
 
-function submitRule(room, ws, player, text) {
-  if (room.writing.has(player.id)) return reject(ws, "Still writing your last rule");
-  if (!writers(room).includes(player.id)) {
-    const wait = RULE_COOLDOWN_MS - (Date.now() - (room.lastRuleAt.get(player.id) || 0));
-    const lowest = player.score === Math.min(...room.state.players.map((p) => p.score));
-    return reject(ws, lowest && wait > 0 ? `Wait ${Math.ceil(wait / 1000)}s before your next rule`
-      : "Only the lowest scorer can write a rule");
-  }
-  if (typeof text !== "string" || !text.trim()) return reject(ws, "Type a rule first");
-  text = text.trim();
-  if (text.length > MAX_RULE_CHARS) return reject(ws, `Rules are limited to ${MAX_RULE_CHARS} characters`);
+// A submission is either { text } from the box or { build } from the builder's dropdowns.
+function ruleInput(msg) {
+  if (msg.build && typeof msg.build === "object" && !Array.isArray(msg.build)) return { build: msg.build };
+  if (typeof msg.text !== "string" || !msg.text.trim()) return { error: "Type a rule first" };
+  const text = msg.text.trim();
+  if (text.length > MAX_RULE_CHARS) return { error: `Rules are limited to ${MAX_RULE_CHARS} characters` };
+  return { text };
+}
 
-  const name = player.name;
-  const gen = room.matchGen;
-  room.writing.set(player.id, name);
+function checkRule(input) {
+  return Promise.resolve()
+    .then(() => (input.build ? buildRule(input.build) : translate(input.text)))
+    .catch((e) => { console.error("rule check error:", e); return { ok: false, error: "The rule checker failed. Try again." }; });
+}
+
+// flow.js decides who may write and when; the browser only shows the box.
+function submitRule(room, ws, player, msg) {
+  const refusal = flow.writeRefusal(room, player.id);
+  if (refusal) return reject(ws, refusal);
+  const input = ruleInput(msg);
+  if (input.error) return reject(ws, input.error);
+  const token = flow.beginRule(room);
   // Never awaited by the game loop: the match keeps running.
-  Promise.resolve()
-    .then(() => translate(text))
-    .then((res) => {
-      if (gen !== room.matchGen) return; // match was reset or room deleted meanwhile
-      if (res && res.ok && res.rule && landRule(room, res.rule, res.source, name)) {
-        room.lastRuleAt.set(player.id, Date.now()); // cooldown only after success (the host ignores it)
-      } else {
-        broadcast(room, { type: "ruleFailed", by: name, error: String((res && res.error) || "Could not make that rule") });
-      }
-    })
-    .catch((e) => {
-      console.error("translate error:", e);
-      if (gen === room.matchGen) broadcast(room, { type: "ruleFailed", by: name, error: "The rule translator failed. Try again." });
-    })
-    .finally(() => { if (gen === room.matchGen) room.writing.delete(player.id); });
+  checkRule(input).then((res) => broadcastAll(room, flow.finishRule(room, token, res, room.state.tick)));
+}
+
+// The plain English sentence a rule would become, shown before it's submitted. Changes nothing.
+function previewRule(ws, msg) {
+  const input = ruleInput(msg);
+  const reply = (r) => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: "preview", id: msg.id ?? null, ...r })); };
+  if (input.error) return reply({ ok: false, error: input.error });
+  checkRule(input).then((res) => reply(res && res.ok && res.rule
+    ? { ok: true, sentence: String(res.rule.summary) }
+    : { ok: false, error: String(res?.error || "Could not make that rule") }));
 }
 
 // ---- Tick ----
 function tickRoom(room) {
   const { state, crown } = room;
+  room.scoring = room.flow.phase === "round"; // no points in the lobby, between rounds or after the match
   const fx = tickMatch(room); // movement, rules, crown, scoring and queued teleports, swaps and drops
+  const messages = flow.update(room, state.tick); // rounds, writing and veto timers
   broadcast(room, {
     type: "state", state, fx,
     crown: { x: crown.x, y: crown.y, holderId: crown.holderId, dropped: crown.dropped, falling: crown.falling },
     hostId: hostId(room),
-    writers: writers(room),
-    writing: [...room.writing.values()],
+    flow: flow.view(room, state.tick),
+    writers: flow.writers(room),
+    online: room.slots.filter(connected).map((s) => s.player.id),
     colors: Object.fromEntries(room.slots.flatMap((s, i) => (s ? [[s.player.id, COLORS[i]]] : []))),
     slots: Object.fromEntries(room.slots.flatMap((s, i) => (s ? [[s.player.id, i]] : []))),
   });
+  broadcastAll(room, messages);
 }
 
 function broadcast(room, msg) {
   const data = JSON.stringify(msg);
   for (const s of room.slots) if (s && s.ws && s.ws.readyState === 1) s.ws.send(data);
+}
+
+function broadcastAll(room, messages) {
+  for (const m of messages) broadcast(room, m);
 }
 
 // ---- Server ----
@@ -247,7 +224,7 @@ wss.on("connection", (ws, req) => {
   if (i === -1) return refuse(ws, "full");
   const slot = room.slots[i], player = slot.player;
   ws.send(JSON.stringify({ type: "welcome", id: player.id, token: slot.token, room: room.code,
-    world: { W, H, WALL, FLOOR, PLATFORMS, BASE } }));
+    world: { W, H, WALL, FLOOR, PLATFORMS, BASE }, builder: BUILDER }));
 
   ws.on("message", (raw) => {
     let msg;
@@ -257,12 +234,20 @@ wss.on("connection", (ws, req) => {
     if (msg.type === "input") {
       room.inputs.set(player.id, { left: !!msg.left, right: !!msg.right, jump: !!msg.jump });
     } else if (msg.type === "rule") {
-      submitRule(room, ws, player, msg.text);
-    } else if (msg.type === "prewritten" && isHost) {
+      submitRule(room, ws, player, msg);
+    } else if (msg.type === "preview") {
+      previewRule(ws, msg);
+    } else if (msg.type === "veto") {
+      const res = flow.veto(room, player.id, room.state.tick);
+      if (res.ok) broadcastAll(room, res.messages); else reject(ws, res.error, "refused");
+    } else if ((msg.type === "start" || msg.type === "rematch") && isHost) {
+      const res = (msg.type === "start" ? flow.startMatch : flow.rematch)(room, room.state.tick);
+      if (res.ok) broadcastAll(room, res.messages); else reject(ws, res.error, "refused");
+    } else if (msg.type === "prewritten" && isHost) { // test key: rule goes live at once
       const rule = PREWRITTEN[msg.index];
       if (rule) landRule(room, rule, "prewritten", player.name);
-    } else if (msg.type === "reset" && isHost) {
-      resetMatch(room);
+    } else if (msg.type === "reset" && isHost) { // test key R: back to the lobby
+      broadcastAll(room, flow.backToLobby(room));
     }
   });
 

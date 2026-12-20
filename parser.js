@@ -511,3 +511,51 @@ function oneCondition(set) {
   const words = { hasCrown: "the crown holder", noCrown: "players without the crown", isLast: "the player in last place", isAirborne: "players in the air" };
   return fail(`A rule can check only one thing about a player: pick ${[...set].map((c) => words[c]).join(" or ")}.`);
 }
+
+// ---------- Rule builder ----------
+// The builder's dropdowns, covering every trigger, condition, effect and target in CONTRACT.md.
+// "direction" depends on the effect: more/less for stats, a launch direction, or a freeze length.
+export const BUILDER = {
+  when: ["every", "jump", "land", "touchWall", "touchPlayer"],
+  seconds: [0.5, 1, 2, 3, 5, 10],
+  if: ["always", "hasCrown", "noCrown", "isLast", "isAirborne"],
+  do: ["gravity", "speed", "jumpPower", "size", "bounce", "launch", "freeze", "teleport", "swap", "dropCrown"],
+  target: ["self", "others", "everyone", "crownHolder"],
+  direction: {
+    stat: ["more", "less"],
+    launch: ["up", "down", "left", "right", "up-left", "up-right", "down-left", "down-right"],
+    freeze: ["0.5", "1", "2"],
+  },
+};
+const STATS = ["gravity", "speed", "jumpPower", "size", "bounce"];
+
+// Builds a rule from the builder's choices, with the parser's default amounts and names.
+// Every value is checked against BUILDER, so the browser can't send anything else.
+export function fromParts(parts) {
+  const p = parts && typeof parts === "object" ? parts : {};
+  if (!BUILDER.when.includes(p.when)) return fail("Pick when the rule happens.");
+  if (p.when === "every" && !BUILDER.seconds.includes(Number(p.seconds))) return fail("Pick how many seconds.");
+  if (!BUILDER.if.includes(p.if)) return fail("Pick whose action counts.");
+  if (!BUILDER.do.includes(p.do)) return fail("Pick what happens.");
+  if (!BUILDER.target.includes(p.target)) return fail("Pick who it affects.");
+  const type = p.do;
+  const kind = STATS.includes(type) ? "stat" : type;
+  const choices = BUILDER.direction[kind];
+  if (choices && !choices.includes(String(p.direction))) {
+    return fail(kind === "stat" ? `Should ${type === "jumpPower" ? "jump height" : type} go up or down?`
+      : kind === "launch" ? "Which way should they launch: up, down, left or right?" : "Pick how long the freeze lasts.");
+  }
+  const action = { type, target: p.target };
+  let up = 1;
+  if (kind === "stat") { up = p.direction === "more" ? 1 : -1; action.amount = 0.2 * up; }
+  if (kind === "launch") {
+    const d = String(p.direction);
+    Object.assign(action, { vx: d.includes("left") ? -800 : d.includes("right") ? 800 : 0, vy: d.includes("up") ? -800 : d.includes("down") ? 800 : 0 });
+  }
+  if (kind === "freeze") action.amount = Number(p.direction);
+  const name = [CONTEXT[p.if] ?? CONTEXT[p.when], Array.isArray(NAMES[type]) ? NAMES[type][Number(up > 0)] : NAMES[type]].join(" ");
+  return {
+    ok: true,
+    rule: { name, summary: name, when: p.when === "every" ? { type: "every", seconds: Number(p.seconds) } : { type: p.when }, if: p.if, do: action },
+  };
+}

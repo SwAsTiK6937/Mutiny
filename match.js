@@ -157,7 +157,7 @@ export function carryOutEvents(room, rand = Math.random) {
 }
 
 // ---- Tick ----
-// room: { state, crown, inputs }. Returns this tick's visual effects.
+// room: { state, crown, inputs, scoring? }. Returns this tick's visual effects.
 export function tickMatch(room, rand = Math.random) {
   const { state, crown } = room;
   markLast(state);
@@ -165,7 +165,7 @@ export function tickMatch(room, rand = Math.random) {
   step(state, room.inputs, 1 / TICK_RATE, (event, p, other) => safeRun(state, event, p, other));
   stepCrown(crown, 1 / TICK_RATE);
   updateCrown(room);
-  if (state.tick % TICK_RATE === 0) {
+  if (room.scoring !== false && state.tick % TICK_RATE === 0) { // flow.js turns scoring off outside rounds
     const holder = state.players.find((p) => p.id === crown.holderId);
     if (holder) holder.score += 1;
   }

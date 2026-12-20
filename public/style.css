@@ -14,7 +14,7 @@ canvas { width: 100%; height: 100%; display: block; }
 @keyframes pop { from { transform: translateX(-50%) scale(0.6); opacity: 0; } to { transform: translateX(-50%) scale(1); opacity: 1; } }
 /* Just under the scores and between the rules list and the room panel, so the middle of the arena
    (crown, platforms, flashes) stays visible while a new rule is announced. */
-#banner { position: absolute; top: 10%; left: 50%; transform: translateX(-50%); transform-origin: top center; text-align: center;
+#banner { position: absolute; top: 11%; left: 50%; transform: translateX(-50%); transform-origin: top center; text-align: center;
   padding: 6px 18px 8px; background: rgba(18, 8, 42, 0.88); border: 2px solid #ffd21f; border-radius: 10px; width: max-content; max-width: 38%;
   box-shadow: 0 0 24px rgba(255, 210, 31, 0.45); animation: pop 0.2s ease-out; z-index: 2; }
 #banner { overflow-wrap: anywhere; }
@@ -22,7 +22,8 @@ canvas { width: 100%; height: 100%; display: block; }
 #bannerSummary { font-size: clamp(12px, 1.3vw, 17px); margin-top: 2px; }
 #bannerHint { font-size: clamp(11px, 1.1vw, 15px); margin-top: 4px; color: #7cf6ff; }
 #bannerSource { display: inline-block; margin-top: 4px; font-size: 11px; padding: 2px 8px; border: 1px solid currentColor; border-radius: 99px; opacity: 0.7; }
-#ruleForm { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; flex-wrap: wrap; gap: 8px; width: min(600px, 90%); }
+#ruleForm { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; flex-wrap: wrap; gap: 8px; width: min(820px, 94%);
+  padding: 8px 10px; background: rgba(10, 4, 24, 0.82); border-radius: 12px; z-index: 3; }
 #ruleExamples { flex-basis: 100%; display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
 #ruleForm #ruleExamples .example { font-size: 13px; padding: 3px 10px; border-radius: 99px; border: 1px solid #7cf6ff; background: rgba(10, 4, 24, 0.8); color: #7cf6ff; font-weight: 400; cursor: pointer; }
 #ruleForm #ruleExamples .example:hover { background: #7cf6ff; color: #12082a; }
@@ -48,3 +49,33 @@ canvas { width: 100%; height: 100%; display: block; }
 #copyLink { font-size: 0.8em; padding: 2px 8px; border-radius: 6px; border: 1px solid #7cf6ff; background: transparent; color: #7cf6ff; cursor: pointer; }
 #roomLink { font-size: 0.75em; opacity: 0.7; user-select: all; overflow-wrap: anywhere; }
 #waiting, #hostHint { margin-top: 4px; color: #7cf6ff; }
+
+/* ---- Match flow ---- */
+#phaseBar { position: absolute; top: 0.6%; left: 50%; transform: translateX(-50%); padding: 2px 14px; border-radius: 0 0 10px 10px;
+  background: rgba(10, 4, 24, 0.75); font-size: clamp(12px, 1.5vw, 20px); white-space: nowrap; z-index: 2; }
+#phaseClock { color: #ffd21f; margin-left: 6px; font-variant-numeric: tabular-nums; }
+#lobby { position: absolute; top: 24%; left: 50%; transform: translateX(-50%); text-align: center; font-size: clamp(13px, 1.5vw, 20px); color: #7cf6ff; }
+#lobby button, #rematchBtn, #vetoBtn { font-size: clamp(16px, 1.8vw, 24px); padding: 8px 22px; border-radius: 10px; border: 0; background: #ffd21f;
+  color: #12082a; font-weight: 800; cursor: pointer; margin-bottom: 6px; }
+#pending { position: absolute; top: 11%; left: 50%; transform: translateX(-50%); text-align: center; padding: 8px 18px 10px; width: max-content; max-width: 40%;
+  background: rgba(18, 8, 42, 0.92); border: 2px solid #7cf6ff; border-radius: 10px; box-shadow: 0 0 24px rgba(124, 246, 255, 0.4); z-index: 2; overflow-wrap: anywhere; }
+#pendingTitle { font-size: clamp(11px, 1.1vw, 15px); text-transform: uppercase; letter-spacing: 1px; color: #7cf6ff; }
+#pendingName { font-size: clamp(16px, 2.2vw, 30px); font-weight: 900; color: #ffd21f; text-transform: uppercase; }
+#pendingSummary { font-size: clamp(12px, 1.3vw, 17px); }
+#pendingBy, #vetoText { font-size: clamp(11px, 1.1vw, 15px); opacity: 0.8; margin-top: 2px; }
+#vetoBtn { background: #ff3b6b; color: #fff; margin: 6px 0 0; }
+#endScreen { position: absolute; top: 12%; left: 50%; transform: translateX(-50%); width: min(640px, 60%); max-height: 80%; overflow-y: auto;
+  padding: 12px 22px 16px; background: rgba(13, 11, 26, 0.94); border: 2px solid #ffd21f; border-radius: 14px; text-align: center; z-index: 4; }
+#endTitle { margin: 0 0 6px; font-size: clamp(24px, 3.5vw, 44px); color: #ffd21f; }
+#endScreen h3 { margin: 10px 0 4px; font-size: 0.8em; text-transform: uppercase; letter-spacing: 2px; color: #7cf6ff; }
+#endScreen ol { text-align: left; margin: 0 auto; padding-left: 1.4em; font-size: clamp(12px, 1.3vw, 17px); }
+#endScores { font-weight: 800; font-size: clamp(14px, 1.6vw, 22px) !important; }
+#endRules li.vetoed { opacity: 0.6; text-decoration: line-through; }
+#rematchBtn { margin-top: 12px; }
+#endText { margin-top: 8px; color: #7cf6ff; }
+#writeTitle { flex-basis: 100%; font-size: 14px; color: #ffd21f; font-weight: 700; }
+#builder { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; color: #cfc8ff; }
+#builder select { font-size: 13px; padding: 3px 4px; border-radius: 6px; border: 1px solid #7cf6ff; background: #1b1633; color: #fff; }
+#ruleForm #buildBtn { font-size: 13px; padding: 4px 10px; }
+#preview { flex-basis: 100%; font-size: 14px; color: #4dff7a; min-height: 1.2em; }
+#preview.error { color: #ff3b6b; }

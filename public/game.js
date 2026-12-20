@@ -69,6 +69,7 @@ function onMessage(e) {
     $("roomCode").textContent = roomCode;
     $("roomLink").textContent = `${location.origin}/?room=${roomCode}`;
     $("roomPanel").hidden = false;
+    setupBuilder(msg.builder);
   } else if (msg.type === "error") {
     refused = true;
     if (msg.reason === "full") showMessage("Room full", "This room already has 4 players.");
@@ -82,17 +83,26 @@ function onMessage(e) {
     for (const f of msg.fx || []) if (f.type !== "dropCrown") flashes.push({ ...f, start: msg.t + DELAY });
     updateHud();
   } else if (msg.type === "rule") {
-    showBanner(msg.name, msg.summary, msg.source, false);
+    queueBanner(msg.name, msg.summary, msg.source, false);
     showExamples(exampleSet + 1);
     shakeStart = performance.now();
   } else if (msg.type === "ruleFailed") {
-    showBanner("Rule failed", msg.error, false, true);
+    queueBanner("Rule failed", msg.error, false, true);
     // Our own failure: give the text back so the player can fix it and retry.
     const me = snap?.state.players.find((p) => p.id === myId)?.name;
     if ((!msg.by || msg.by === me) && !ruleText.value) ruleText.value = lastSubmitted;
+  } else if (msg.type === "refused") {
+    showBanner("Not now", msg.error, false, true);
+    $("bannerHint").hidden = true;
+  } else if (msg.type === "announce") {
+    queueBanner(msg.title, msg.text, false, false);
+  } else if (msg.type === "preview") {
+    if (msg.id === previewId) showPreview(msg.ok ? msg.sentence : msg.error, !msg.ok);
   } else if (msg.type === "reset") {
+    bannerQueue.length = 0;
     $("banner").hidden = true;
     ruleText.value = "";
+    showPreview("", false);
   }
 }
 
@@ -111,17 +121,109 @@ function updateHud() {
       return li;
     }));
   }
-  const w = $("writing");
-  w.hidden = !snap.writing.length;
-  if (snap.writing.length) w.textContent = `Writing rule... (${snap.writing.join(", ")})`;
-
   isHost = myId !== null && snap.hostId === myId;
   $("hostHint").hidden = !isHost;
-  $("waiting").hidden = snap.state.players.length > 1;
-  ruleText.placeholder = isHost ? "Host: type a rule and press Enter" : 'Who + what + when, e.g. "the king gets heavier every second"';
+  $("waiting").hidden = snap.online.length > 1;
+  updateFlow(snap.flow);
+  // The server decides who may write (only the last-place player, between rounds); this just shows the box.
   const canWrite = myId !== null && snap.writers.includes(myId);
-  if (canWrite && form.hidden) form.hidden = false;
+  if (canWrite && form.hidden) { form.hidden = false; requestPreview(); }
   if (!canWrite && !form.hidden) { form.hidden = true; ruleText.blur(); }
+}
+
+// ---- Match flow: phase bar, lobby, veto window, end screen ----
+const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+let lastEndKey = null;
+function updateFlow(f) {
+  const me = f.participants.includes(myId);
+  const watching = f.phase !== "lobby" && !me;
+  let text = "", time = f.secondsLeft !== null ? clock(f.secondsLeft) : "";
+  if (f.phase === "lobby") text = "Lobby: practice freely, no points yet";
+  else if (f.phase === "round") text = `Round ${f.round} of ${f.rounds}`;
+  else if (f.phase === "writing") text = f.writerId === myId ? "Your turn: write a rule" : `${f.writerName} is writing a rule`;
+  else if (f.phase === "veto") text = "New rule coming";
+  else if (f.phase === "ended") text = "Match over";
+  if (watching) text += " \u00b7 you're watching until the next match";
+  $("phaseText").textContent = text;
+  $("phaseClock").textContent = time;
+  $("phaseBar").hidden = false;
+
+  // Lobby: the host starts once 2 to 4 players are connected.
+  const n = snap.online.length;
+  $("lobby").hidden = f.phase !== "lobby";
+  $("startBtn").hidden = !(isHost && n >= 2 && n <= 4);
+  $("lobbyText").textContent = n < 2 ? "Waiting for at least 2 players"
+    : isHost ? `${n} players in` : `${n} players in. Waiting for the host to start.`;
+
+  // Writer's own countdown, next to the box.
+  $("writeClock").textContent = f.phase === "writing" ? clock(f.secondsLeft) : "";
+  $("writing").hidden = !(f.phase === "writing" && f.translating);
+  if (!$("writing").hidden) $("writing").textContent = `Checking ${f.writerName}'s rule...`;
+
+  // Veto window: the accepted rule is shown to everyone; the Captain may veto it once per match.
+  const pend = f.phase === "veto" && f.pending;
+  $("pending").hidden = !pend;
+  if (pend) {
+    $("banner").hidden = true; // the rule card takes the banner's place
+    $("pendingClock").textContent = `${f.secondsLeft}s`;
+    $("pendingName").textContent = f.pending.name;
+    $("pendingSummary").textContent = f.pending.summary;
+    $("pendingBy").textContent = `by ${f.pending.byName}`;
+    const mine = f.vetoOpen && f.captainId === myId;
+    $("vetoBtn").hidden = !mine;
+    $("vetoText").textContent = mine ? "You're the Captain: veto it once per match"
+      : f.vetoOpen ? `Captain ${f.captainName} can veto it`
+      : f.captainId !== null && f.captainId === f.pending.byId ? "No veto: the Captain wrote it"
+      : f.captainId !== null ? `Captain ${f.captainName} has used their veto` : "No veto this time";
+  }
+
+  // End screen: final scores, the winner and every rule written this match.
+  $("endScreen").hidden = f.phase !== "ended" || !f.results;
+  if (f.phase === "ended" && f.results) {
+    const key = JSON.stringify(f.results);
+    if (key !== lastEndKey) {
+      lastEndKey = key;
+      const r = f.results;
+      $("endTitle").textContent = !r.winners.length ? "Match over"
+        : r.winners.length === 1 ? `${r.winners[0]} wins!` : `${r.winners.join(" and ")} tie!`;
+      $("endScores").replaceChildren(...r.scores.map((s) => item(`${s.name}: ${s.score}${s.left ? " (left)" : ""}`, COLORS[s.slot])));
+      $("endRules").replaceChildren(...(r.rules.length ? r.rules.map((x) => item(
+        `Round ${x.round}: ${x.name} \u2013 ${x.summary} (by ${x.byName}${x.status === "vetoed" ? `, vetoed by ${x.vetoedBy}` : ""})`,
+        null, x.status === "vetoed")) : [item("No rules were written.")]));
+    }
+    $("rematchBtn").hidden = !isHost;
+    $("endText").textContent = isHost ? "" : "Waiting for the host to start a rematch.";
+  }
+}
+const COLORS = ["#ff3b6b", "#2fd3ff", "#4dff7a", "#ff9f1c"];
+function item(text, color = null, struck = false) {
+  const li = document.createElement("li");
+  li.textContent = text;
+  if (color) li.style.color = color;
+  if (struck) li.className = "vetoed";
+  return li;
+}
+const send = (msg) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); };
+$("startBtn").addEventListener("click", () => send({ type: "start" }));
+$("rematchBtn").addEventListener("click", () => send({ type: "rematch" }));
+$("vetoBtn").addEventListener("click", () => send({ type: "veto" }));
+// Messages often arrive together ("Vetoed by Red" then "Round 3 of 6"): show each for at least
+// BANNER_MIN_MS so none is replaced before it can be read.
+const BANNER_MIN_MS = 1600;
+const bannerQueue = [];
+let bannerFreeAt = 0, bannerPump = null;
+function queueBanner(...args) {
+  bannerQueue.push(args);
+  if (!bannerPump) pumpBanner();
+}
+function pumpBanner() {
+  bannerPump = null;
+  if (!bannerQueue.length) return;
+  const wait = bannerFreeAt - performance.now();
+  if (wait > 0) { bannerPump = setTimeout(pumpBanner, wait); return; }
+  showBanner(...bannerQueue.shift());
+  bannerFreeAt = performance.now() + BANNER_MIN_MS;
+  if (bannerQueue.length) bannerPump = setTimeout(pumpBanner, BANNER_MIN_MS);
 }
 function showBanner(name, summary, source, isError) {
   $("bannerName").textContent = name;
@@ -140,10 +242,82 @@ form.addEventListener("submit", (e) => {
   const text = ruleText.value.trim();
   if (!text) return;
   lastSubmitted = text;
-  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "rule", text }));
+  send({ type: "rule", text });
   ruleText.value = "";
   ruleText.blur();
 });
+
+// ---- Rule builder ----
+// Dropdowns for when, if, do, target and direction, filled from the options the server sends
+// (parser.js BUILDER). The server checks a built rule the same way as a typed one.
+const LABELS = {
+  when: { every: "Every few seconds", jump: "Someone jumps", land: "Someone lands", touchWall: "Someone touches a wall", touchPlayer: "Someone touches a player" },
+  if: { always: "is anyone", hasCrown: "has the crown", noCrown: "doesn't have the crown", isLast: "is in last place", isAirborne: "is in the air" },
+  do: { gravity: "Gravity", speed: "Speed", jumpPower: "Jump power", size: "Size", bounce: "Bounce", launch: "Launch",
+    freeze: "Freeze", teleport: "Teleport", swap: "Swap places", dropCrown: "Drop the crown" },
+  target: { self: "that player", others: "everyone else", everyone: "everyone", crownHolder: "the crown holder" },
+  stat: { more: "more", less: "less" },
+};
+const sel = { when: $("bWhen"), seconds: $("bSeconds"), if: $("bIf"), do: $("bDo"), target: $("bTarget"), direction: $("bDirection") };
+let builder = null;
+function fill(select, values, labels = {}, suffix = "") {
+  const keep = select.value;
+  select.replaceChildren(...values.map((v) => {
+    const o = document.createElement("option");
+    o.value = String(v); o.textContent = (labels[v] ?? String(v)) + suffix;
+    return o;
+  }));
+  if (values.map(String).includes(keep)) select.value = keep;
+}
+function setupBuilder(b) {
+  if (!b || builder) return;
+  builder = b;
+  fill(sel.when, b.when, LABELS.when);
+  fill(sel.seconds, b.seconds, {}, "s");
+  sel.seconds.value = "1";
+  fill(sel.if, b.if, LABELS.if);
+  fill(sel.do, b.do, LABELS.do);
+  fill(sel.target, b.target, LABELS.target);
+  for (const s of Object.values(sel)) s.addEventListener("change", () => { builderShape(); requestPreview("build"); });
+  builderShape();
+}
+// Only show the pickers that matter: seconds for a timer, direction for stats, launch and freeze.
+function builderShape() {
+  $("bSecondsBox").hidden = sel.when.value !== "every";
+  const d = sel.do.value;
+  const kind = ["gravity", "speed", "jumpPower", "size", "bounce"].includes(d) ? "stat" : d;
+  const options = builder.direction[kind];
+  $("bDirectionBox").hidden = !options;
+  if (options) {
+    $("bDirectionLabel").textContent = kind === "stat" ? "More or less" : kind === "launch" ? "Direction" : "For";
+    fill(sel.direction, options, kind === "stat" ? LABELS.stat : {}, kind === "freeze" ? "s" : "");
+  }
+}
+function builtParts() {
+  const parts = { when: sel.when.value, if: sel.if.value, do: sel.do.value, target: sel.target.value };
+  if (!$("bSecondsBox").hidden) parts.seconds = Number(sel.seconds.value);
+  if (!$("bDirectionBox").hidden) parts.direction = sel.direction.value;
+  return parts;
+}
+$("buildBtn").addEventListener("click", () => { send({ type: "rule", build: builtParts() }); });
+
+// ---- Preview: the rule as one plain English sentence, from the server's own checks ----
+let previewId = 0, previewFrom = "text", previewTimer = null;
+function requestPreview(from = previewFrom) {
+  previewFrom = from;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    const text = ruleText.value.trim();
+    if (from === "text" && !text) { previewId++; return showPreview("", false); }
+    send(from === "build" ? { type: "preview", id: ++previewId, build: builtParts() } : { type: "preview", id: ++previewId, text });
+  }, 200);
+}
+function showPreview(text, isError) {
+  const label = previewFrom === "build" ? "Built rule: " : "Your rule: ";
+  $("preview").textContent = text ? label + text : "";
+  $("preview").classList.toggle("error", !!isError);
+}
+ruleText.addEventListener("input", () => requestPreview("text"));
 // Example sets cover every trigger (timer, jump, land, wall, touching a player) and most effects.
 // One set shows at a time, short enough for one row; the next set shows after each new rule.
 const EXAMPLE_SETS = [
@@ -163,6 +337,7 @@ for (const btn of document.querySelectorAll("#ruleExamples .example")) {
 }
 // Typing must not move the player: release held keys when the box gets focus.
 ruleText.addEventListener("focus", () => { keys.left = keys.right = keys.jump = false; sendInput(); });
+$("builder").addEventListener("focusin", () => { keys.left = keys.right = keys.jump = false; sendInput(); });
 
 // ---- Input ----
 const keys = { left: false, right: false, jump: false };
@@ -174,12 +349,17 @@ function sendInput() {
 }
 function onKey(e, down) {
   if (e.target === ruleText || e.target === $("joinCode")) return; // typing: ignore movement and host keys
+  if (e.target instanceof HTMLSelectElement) return; // arrow keys pick builder options
   if (!ws || ws.readyState !== 1) return;
+  if (down && e.code === "KeyV") {
+    if (!e.repeat && snap?.flow.vetoOpen && snap.flow.captainId === myId) send({ type: "veto" });
+    return;
+  }
   if (down && isHost && ["Digit1", "Digit2", "Digit3"].includes(e.code)) {
     if (!e.repeat) ws.send(JSON.stringify({ type: "prewritten", index: Number(e.code.slice(5)) - 1 }));
     return;
   }
-  if (down && isHost && e.code === "KeyR") {
+  if (down && isHost && e.code === "KeyR") { // test key: back to the lobby
     if (!e.repeat) ws.send(JSON.stringify({ type: "reset" }));
     return;
   }
@@ -317,7 +497,7 @@ function draw(now) {
   for (const p of view.players) {
     ctx.fillStyle = view.colors[p.id];
     ctx.fillText(`${p.hasCrown ? "\u265B " : ""}${p.name}${p.id === myId ? " (you)" : ""}  ${p.score}`,
-      40 + (view.slots[p.id] ?? 0) * colW, 40, colW - 10);
+      40 + (view.slots[p.id] ?? 0) * colW, 52, colW - 10);
   }
   ctx.shadowBlur = 0;
   ctx.textAlign = "left";

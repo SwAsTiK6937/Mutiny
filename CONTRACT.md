@@ -37,12 +37,12 @@ Mutates state in place. Pass elapsed seconds as `dt` (normally `1 / 30`). Inputs
 
 ### `tickMatch(room)` in match.js
 
-`room` is `{ state, crown, inputs }`. Each tick, in order:
+`room` is `{ state, crown, inputs, scoring }`. The server sets `scoring` to `true` only during a round (see [Match flow](#match-flow)); `false` turns step 4's points off, and a missing value counts as `true`. Each tick, in order:
 
 1. `markLast`: every player on the lowest score gets `isLast: true`, others `false`. Ties count, so at the start everyone is last.
 2. `step`, with each event running `runRules(event, player, state, other)` as it happens (`other` only for `touchPlayer`).
 3. A dropped crown falls (see below), then crown pickup and stealing.
-4. The holder scores one point every 30 ticks, then `markLast` runs again.
+4. The holder scores one point every 30 ticks (unless `room.scoring === false`), then `markLast` runs again.
 5. `runRules("tick", player, state)` once per player.
 6. `carryOutEvents` runs every request in `state.events` in order, then empties the list.
 7. `settle(state)`.
@@ -73,7 +73,8 @@ The browser shows a frozen player with a blue coat and outline until `frozenUnti
 - `validateRule(rule)` returns `{ ok, rule, error }`. It requires nonblank name and summary strings, regenerates the summary from normalized fields, and rejects unsupported values, unexpected fields, missing required fields and nonfinite numbers. Failure returns a null rule and an error string.
 - `addRule(state, rule)` validates first and returns the same result shape. Failure leaves state unchanged. Only the newest five valid rules remain.
 - `runRules(event, player, state, other)` runs synchronously in rule insertion order. Supply `other` only for `"touchPlayer"`, as a distinct player object from `state.players`.
-- `translate(text)` returns a Promise of `{ ok, rule, source, error }` with source `"parser"`. It trims and limits input to 120 code points, runs the local parser in [parser.js](parser.js) (no network, no key) and passes the result through `validateRule`. Failure returns a null rule and a specific error (see [Parser](#parser)). The server rejects blank or over-120-character submissions before translating. Host presets (keys 1–3) are broadcast with source `"prewritten"`; the game shows the source under each new rule.
+- `translate(text)` returns a Promise of `{ ok, rule, source, error }` with source `"parser"`. It trims and limits input to 120 code points, runs the local parser in [parser.js](parser.js) (no network, no key) and passes the result through `validateRule`. Failure returns a null rule and a specific error (see [Parser](#parser)). The server rejects blank or over-120-character submissions before translating. Host test presets (keys 1–3) go live at once in any phase and are broadcast with source `"prewritten"`; the game shows the source under each new rule.
+- `buildRule(parts)` returns the same Promise shape with source `"builder"`, from the rule builder's dropdowns (see [Rule builder](#rule-builder)).
 
 ## Triggers, conditions and targets
 
@@ -179,3 +180,48 @@ When the oldest rule drops out, the engine restores each player's initial stats 
 **Testing.** [translate.cases.js](translate.cases.js) holds 130 sentences with expected rules: 70 development sentences the parser was built against, and two held-out sets of 30 that are never tuned against. Held-out 1 was written with the development set; its results were seen once, and the later fixes added general synonyms that cover some of its words, so it is no longer a clean measure. Held-out 2 was written and checksummed after that run, before the fixes. `npm test` requires all development sentences to pass and reports both held-out scores without failing. `npm run accuracy` prints all three scores and every miss, marking each one that returned a wrong rule instead of an error as SILENT.
 
 Every rule the parser accepts runs in a live match.
+
+## Rule builder
+
+Next to the text box, the writer can build a rule from dropdowns. The options are `BUILDER` in [parser.js](parser.js), sent to the browser in the `welcome` message:
+
+| Field | Options |
+| --- | --- |
+| `when` | `every`, `jump`, `land`, `touchWall`, `touchPlayer` |
+| `seconds` (only for `every`) | 0.5, 1, 2, 3, 5, 10 |
+| `if` | `always`, `hasCrown`, `noCrown`, `isLast`, `isAirborne` |
+| `do` | `gravity`, `speed`, `jumpPower`, `size`, `bounce`, `launch`, `freeze`, `teleport`, `swap`, `dropCrown` |
+| `target` | `self`, `others`, `everyone`, `crownHolder` |
+| `direction` | stats: `more`, `less`; launch: `up`, `down`, `left`, `right` and the four diagonals; freeze: `"0.5"`, `"1"`, `"2"` seconds. None for teleport, swap or drop crown. |
+
+`fromParts(parts)` checks every field against these lists, so a browser can't send anything else, and uses the parser's default amounts (stats ±0.2, launch 800 px/s per axis) and names. `buildRule(parts)` then runs `validateRule`. A missing or unknown field gives a specific error such as `Pick when the rule happens.` or `Should speed go up or down?`
+
+**Preview.** Before submitting, the browser shows the rule as one plain English sentence (the rule's `summary`), for typed and built rules alike. It asks the server with `{ type: "preview", id, text }` or `{ type: "preview", id, build }` and gets `{ type: "preview", id, ok, sentence | error }`. A preview changes nothing and anyone may ask for one.
+
+Typed and built rules are submitted as `{ type: "rule", text }` or `{ type: "rule", build }` and go through the same server checks: who may write and when (`writeRefusal`), the 120-character limit for text, `translate` or `buildRule`, and `validateRule`. The browser only shows or hides the box.
+
+## Match flow
+
+[flow.js](flow.js) runs a room's match: phases, timers, the writer, the veto and the end screen. It has no networking; [server.js](server.js) calls it and broadcasts the messages it returns. [match.js](match.js) still does each tick's physics, rules, crown and scoring. Time in flow.js is in ticks (`state.tick`, 30 a second).
+
+**Timers**, constants at the top of flow.js: `ROUNDS = 6`, `ROUND_SECONDS = 60`, `WRITE_SECONDS = 15`, `VETO_SECONDS = 5`, `MIN_PLAYERS = 2`, `MAX_PLAYERS = 4`. `createFlow(timers)` can override them; the server scales the three durations by the environment variable `MUTINY_TIME_SCALE` (default 1) for testing.
+
+**Phases**: `lobby` → `round` → `writing` → (`veto`) → `round` … → `ended`.
+
+- **lobby**: everyone connected is in the arena and can move. No points (`scoring` is off) and no written rules. The host sees "Start match" once 2 to 4 players are connected; `startMatch` refuses otherwise.
+- **round**: 60 seconds; the crown scores. The top of the screen shows "Round 3 of 6" and a m:ss countdown.
+- **writing**: after rounds 1–5, the player in last place among those in the arena writes a rule within 15 seconds, while everyone keeps moving without scoring. Ties for last are broken at random; the announcement names who was picked and who they were tied with. Only the writer may submit. A failed rule shows its error to everyone and the writer may try again until time runs out; one submission is checked at a time. If time runs out, "Time's up" is shown, no rule is added and the next round starts. A check that finishes after the turn ended is dropped.
+- **veto**: an accepted rule is shown to everyone for 5 seconds before it goes live. The Captain, the highest scorer in the arena (ties at random, preferring someone other than the writer), may veto it with the button or V. Each player can veto once per match, never their own rule: if the writer is also the Captain, there is no veto. A veto shows "Vetoed by Red" and starts the next round; otherwise the rule goes live (`addRule`, so a sixth rule pushes out the oldest) and the next round starts.
+- **ended**: after round 6, the end screen shows the final scores (high to low, players who left marked), the winner or tied winners, and every rule accepted this match with its round, writer and whether it was vetoed and by whom. Host test-key rules are not listed. No points are scored. The host sees "Rematch", which resets rules, scores, stats and the crown and starts round 1 in the same room with everyone connected.
+
+**Joining and leaving.**
+
+- A player who joins in the lobby plays. One who joins during a match or on the end screen watches (not in the arena, no score) until the next match starts.
+- A participant who disconnects leaves the arena but keeps their slot and score for the 10-second rejoin window; rejoining with their token puts them back in the match at their spawn point. They can't be picked to write or as Captain while away.
+- When the window runs out, `removePlayer` takes them out of the match. Their score stays on the end screen, marked as left, and they can't win. A writer who leaves ends the turn without a rule; a Captain who leaves during the veto leaves the rule unvetoable. If fewer than 2 participants are left, the match ends at once and the end screen shows.
+
+**Host test keys**: 1–3 add a prewritten rule at once in any phase; R returns everyone to the lobby with everything reset. The old 10-second rule cooldown and "the lowest scorer can always write" are gone.
+
+**Messages.** Browser → server: `start`, `rematch` (host), `veto` (Captain), `rule`, `preview`, plus `input`, `prewritten` and `reset`. Server → browser: each `state` message carries `flow` (`view()`: phase, round, rounds, secondsLeft, participants, writerId and name, tied names, translating, pending rule, Captain, vetoOpen, results), `writers` (the writer's id while they may submit) and `online` (connected ids). Phase changes come as `{ type: "announce", title, text }`, shown in the banner one after another; a live rule as `rule`, a failed one as `ruleFailed`, a refused action as `refused`, and a new match or lobby as `reset`.
+
+**Testing.** [flow.test.js](flow.test.js) covers starting with 2 to 4 players, round timing, picking the writer with ties, writing timeouts, failed rules and retries, the veto, the sixth rule, rematch, going back to the lobby, and joining or leaving in every phase.

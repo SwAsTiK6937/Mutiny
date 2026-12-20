@@ -27,10 +27,31 @@
       <div>Room <b id="roomCode"></b> <button id="copyLink" type="button">Copy link</button></div>
       <div id="roomLink"></div>
       <div id="waiting" hidden>Waiting for players. Share the link.</div>
-      <div id="hostHint" hidden>You're the host: 1-3 add rules, R resets</div>
+      <div id="hostHint" hidden>Host test keys: 1-3 add rules, R back to lobby</div>
+    </div>
+    <div id="phaseBar" hidden><span id="phaseText"></span> <b id="phaseClock"></b></div>
+    <div id="lobby" hidden>
+      <button id="startBtn" type="button" hidden>Start match</button>
+      <div id="lobbyText"></div>
     </div>
     <div id="rules"><h3>Active rules</h3><ol id="rulesList"></ol></div>
-    <div id="writing" hidden>Writing rule...</div>
+    <div id="writing" hidden>Checking rule...</div>
+    <div id="pending" hidden>
+      <div id="pendingTitle">New rule in <b id="pendingClock"></b></div>
+      <div id="pendingName"></div>
+      <div id="pendingSummary"></div>
+      <div id="pendingBy"></div>
+      <button id="vetoBtn" type="button" hidden>Veto (V)</button>
+      <div id="vetoText"></div>
+    </div>
+    <div id="endScreen" hidden>
+      <h2 id="endTitle"></h2>
+      <ol id="endScores"></ol>
+      <h3>Rules this match</h3>
+      <ol id="endRules"></ol>
+      <button id="rematchBtn" type="button" hidden>Rematch</button>
+      <div id="endText"></div>
+    </div>
     <div id="banner" hidden>
       <div id="bannerName"></div>
       <div id="bannerSummary"></div>
@@ -38,6 +59,7 @@
       <div id="bannerSource" hidden></div>
     </div>
     <form id="ruleForm" hidden autocomplete="off">
+      <div id="writeTitle">Your rule <b id="writeClock"></b></div>
       <input id="ruleText" maxlength="120" placeholder='Who + what + when, e.g. "the king gets heavier every second"'>
       <button>Add rule</button>
       <div id="ruleExamples">
@@ -45,6 +67,17 @@
         <button type="button" class="example">landing makes you bouncy</button>
         <button type="button" class="example">every jump freezes the king</button>
       </div>
+      <div id="builder">
+        <span>or build one:</span>
+        <label>When <select id="bWhen"></select></label>
+        <label id="bSecondsBox">every <select id="bSeconds"></select></label>
+        <label>If the player <select id="bIf"></select></label>
+        <label>Do <select id="bDo"></select></label>
+        <label>To <select id="bTarget"></select></label>
+        <label id="bDirectionBox"><span id="bDirectionLabel">How</span> <select id="bDirection"></select></label>
+        <button id="buildBtn" type="button">Add built rule</button>
+      </div>
+      <div id="preview"></div>
     </form>
   </div>
   <script type="module" src="game.js"></script>
